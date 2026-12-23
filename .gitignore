@@ -1,0 +1,14 @@
+node_modules/
+data/
+.env
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore.properties
+*.jks
+data-test/
+dist/
+.wrangler/
+.dev.vars
+cloudflare/dist-version.js

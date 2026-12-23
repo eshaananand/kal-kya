@@ -1,0 +1,1 @@
+{"version":"0.0.1","configurations":[{"name":"kalkya","runtimeExecutable":"node","runtimeArgs":["server/src/index.js"],"port":8787}]}

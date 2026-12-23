@@ -1,0 +1,22 @@
+import test from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+import { createApi } from '../server/src/api.js'; import { fileStore } from '../server/src/store.js';
+const T = '2026-12-23', N = '2026-12-24', item = (kind, id, x = {}) => ({ kind, id, name: '', state: null, cooked: null, meal: null, date: N, newDish: null, ...x });
+const answer = (items, x = {}) => ({ out: { items, wantsIdeas: false, ideasMeal: null, wish: null, date: N, spelling: [], unclear: [], reply: 'Noted.', voice: 'ठीक है।', ...x }, ms: 1, tokensIn: 1, tokensOut: 1 });
+test('AI layer: list kept across messages, rules still decide, allergies double-checked, falls back on failure', async () => {
+  let next, seen; const h = createApi({ store: fileStore(fs.mkdtempSync(path.join(os.tmpdir(), 'kk'))), testClock: true, ai: { ready: () => true, ask: async (c) => { seen = c; if (next instanceof Error) throw next; return next; } } });
+  const call = async (m, u, b = {}, t = '') => (await h({ method: m, url: '/api' + u, headers: { authorization: 'Bearer ' + t, 'x-now': T + 'T12:00:00Z' } }, { date: N, ...b }, 'ip'))[1];
+  const { token } = await call('POST', '/circle', { name: 'Asha', prefs: { regions: ['N'], diet: 'veg', avoid: ['peanut'], plates: { lunch: ['roti', 'dal', 'sabzi'], dinner: ['roti', 'dal', 'sabzi'] } } }), talk = (text, a, pending) => { next = a; return call('POST', '/talk', { text, pending }, token); };
+  let r = await talk('aloo hai dal bachi hai pyaz khatam', answer([item('home', 'potato', { state: 'whole' }), item('home', 'toor-dal', { state: 'leftover', cooked: 'unknown' }), item('finished', 'onion')], { reply: 'When was the dal cooked?', voice: 'दाल कब बनी थी?', spelling: [{ said: 'pyaz', read: 'pyaaz' }] }));
+  assert.equal(r.used, 'ai'); assert.deepEqual(r.cards.map((k) => k.kind + ':' + k.ing), ['kitchen:potato', 'kitchen:toor-dal', 'gone:onion']); assert.match(r.reply, /3 things\. When was the dal cooked\? I read "pyaz"/); assert.ok(r.options.length);
+  await talk('aur gajar bhi', answer([]), r.cards); assert.deepEqual(seen.list.map((k) => [k.kind, k.id, k.cooked]), [['home', 'potato', null], ['home', 'toor-dal', 'unknown'], ['finished', 'onion', null]]);
+  r = await talk('chicken curry aur poha', answer([item('want', 'chicken-curry', { meal: 'dinner' }), item('want', 'poha', { meal: 'breakfast', date: '2026-12-26' })])); assert.ok(r.cards[0].problem, 'food rules beat the AI'); assert.equal(r.cards[1].date, '2026-12-26');
+  r = await talk('kaju se bete ko allergy hai aloo hai', answer([item('home', 'cashew', { state: 'whole' }), item('home', 'potato', { state: 'whole' })])); assert.ok(r.cards.some((k) => k.kind === 'avoid' && k.ing === 'cashew')); assert.ok(!r.cards.some((k) => k.kind === 'kitchen' && k.ing === 'cashew'));
+  r = await talk('bete ko allergy hai', answer([])); assert.match(r.reply, /which food the allergy/);
+  r = await talk('pad thai', answer([item('want', null, { name: 'Pad thai', meal: 'dinner', newDish: { slot: 'one', ingredients: ['peanut', 'made-up', 'egg'] } })])); assert.ok(r.cards[0].problem);
+  r = await talk('x', answer([item('home', '__proto__'), item('want', 'constructor'), item('out', null)])); assert.deepEqual(r.cards.filter((k) => k.kind !== 'suggest').map((k) => k.kind + k.meal), ['statusdinner'], 'odd ids ignored; eating out with no meal shows as dinner');
+  r = await talk('sat sun lunch bahar', answer([item('out', null, { meal: 'lunch', date: '2026-12-26' }), item('out', null, { meal: 'lunch', date: '2026-12-27' })])); assert.equal(r.cards.filter((k) => k.kind === 'status').length, 2, 'both days stay');
+  r = await talk('aloo gobi mat banana', answer([item('not_now', 'aloo-gobi', { name: 'Aloo gobi' })])); assert.equal(r.cards[0].dishId, 'aloo-gobhi');
+  r = await talk('bacche ko peanut se saans phool jaati hai ghar pe gajar hai', answer([item('never', 'peanut'), item('home', 'carrot')])); assert.deepEqual(r.cards.map((k) => k.kind + k.ing), ['avoidpeanut', 'kitchencarrot']);
+  r = await talk('kokum hai', answer([item('home', null, { name: 'kokum' })])); assert.match(r.reply, /didn't catch "kokum"/); assert.equal(seen.today, T);
+  r = await talk('aloo hai gobhi khatam', new Error('down')); assert.equal(r.used, 'rules'); assert.equal(r.cards.length, 2);
+});
