@@ -31,7 +31,7 @@ test('It asks about the meal that just passed, then about tomorrow, one at a tim
   x.at(2, 14); s = await x.ok('GET', '/state?date=auto'); assert.equal(s.ask.meal, 'lunch');
   s = await x.ok('POST', '/ate', { meal: 'lunch', out: true }); assert.equal(s.ask.kind, 'plan');
   s = await x.ok('POST', '/asked', { kind: 'plan' }); assert.equal(s.ask, null);
-  x.at(3, 8); await x.ok('GET', '/state?date=auto'); x.at(4, 7); s = await x.ok('GET', '/state?date=auto'); assert.equal(s.ask.kind, 'ahead');
+  for (const d of [3, 4, 5]) { x.at(d, 7); s = await x.ok('GET', '/state?date=auto'); } assert.equal(s.ask.kind, 'more');
 });
 test('Calendar: a fixed dish stays, is not repeated around it, and can be removed', async () => {
   const x = await home(); let s = await x.ok('POST', '/plan', { on: D(6), meals: { lunch: { dishes: ['rajma'] }, dinner: { out: true } } });
@@ -83,4 +83,25 @@ test('Chicken set for dinner: the other meals that day and the days beside it ar
   const x = await home({ diet: 'nonveg', meats: ['chicken'], nonvegFreq: 'most' }, { ...USUAL, lunch: ['chicken-curry', 'rajma', 'aloo-gobhi', 'jeera-aloo'] }); x.at(4, 18); for (const d of [5, 6, 7]) await x.ok('GET', '/state?date=' + D(d));
   await x.ok('POST', '/plan', { on: D(6), meals: { dinner: { dishes: ['chicken-curry'] } } });
   for (const d of [5, 6, 7]) { const s = await x.ok('GET', '/state?date=' + D(d)); for (const m of MEALS) if (d !== 6 || m !== 'dinner') assert.ok(!mains(s, m).includes('chicken-curry'), `${d} ${m}`); }
+});
+test('Help list: 3 or 4 different meals, veg food on a non-veg day too, and "None of these" never repeats them', async () => {
+  const x = await home({ diet: 'nonveg', meats: ['chicken', 'egg'], nonvegFreq: 'most' }, { ...USUAL, dinner: ['moong-dal', 'aloo-matar', 'matar-paneer', 'chicken-curry'] }); x.at(2, 18); const s = await x.ok('GET', '/state?date=' + D(3)), side = ['roti', 'rice', 'curd', 'salad', 'pickle'], main = (o) => o.dishIds.filter((d) => !side.includes(d.slot)).map((d) => d.dishId);
+  for (const m of MEALS) { const l = s.plan.meals[m].choices, all = l.flatMap(main); assert.ok(l.length >= 3, m); assert.equal(new Set(l.map((o) => main(o).join())).size, l.length, `${m}: no meal twice`); assert.ok(new Set(all).size >= l.length, m); if (m === 'dinner') assert.ok(l.some((o) => !o.meat));
+    const r = (await x.ok('POST', '/options', { date: D(3), meal: m, cards: [], shown: all, fresh: true, none: true })).options; assert.ok(r.length >= 2, m); for (const o of r) assert.ok(main(o).some((i) => !all.includes(i)), m); }
+});
+test('"Sorted" needs no dish, plans nothing, and can be opened again', async () => {
+  const x = await home(); let s = await x.ok('POST', '/meal', { date: D(2), meal: 'dinner', action: 'sorted' }); assert.equal(s.plan.meals.dinner.sorted, true); assert.equal(s.plan.meals.dinner.items.length, 0); assert.ok(!s.plan.tasks.some((t) => t.meal === 'dinner'));
+  s = await x.ok('POST', '/meal', { date: D(2), meal: 'dinner', action: 'undo' }); assert.equal(s.plan.meals.dinner.status, 'suggested'); assert.ok(!s.plan.meals.dinner.sorted);
+  await x.ok('POST', '/meal', { date: D(2), meal: 'dinner', action: 'sorted' }); s = await x.ok('POST', '/meal', { date: D(2), meal: 'dinner', action: 'skip' }); assert.equal(s.plan.meals.dinner.status, 'skip'); assert.ok(!s.plan.meals.dinner.sorted);
+});
+test('A misspelt pair is the real dish, never a new one; meat stays meat', async () => {
+  const x = await home(), id = async (text) => (await x.ok('POST', '/name', { text, meal: 'lunch', prefs: { diet: 'veg', regions: ['N'] } })).list;
+  for (const [t, d] of [['rajma chawl', 'rajma'], ['choley rice', 'chole'], ['dal chawl', 'toor-dal'], ['masala dosai', 'masala-dosa']]) assert.deepEqual((await id(t)).map((y) => y.id), [d], t);
+  for (const t of ['chiken curry', 'mutten masala', 'keema matarr']) assert.ok((await id(t)).every((y) => y.meat && y.problem), t);
+  const r = (await x.ok('POST', '/name', { text: 'chiken curry', meal: 'lunch', on: '2026-12-01', prefs: { diet: 'nonveg', meats: ['chicken'], vegDays: [2], regions: ['N'] } })).list; assert.match(r[0].problem, /Tuesday is a veg day/);
+});
+test('Vegetables told come in the next list too, and food just eaten is not offered again', async () => {
+  const x = await home(); x.at(1, 14); await x.ok('POST', '/ate', { meal: 'lunch', dishes: ['rajma'] }); await x.ok('POST', '/apply', { date: D(2), cards: [{ kind: 'kitchen', ing: 'cauliflower', state: 'whole' }] });
+  const s = await x.ok('GET', '/state?date=' + D(2)), all = s.plan.meals.dinner.choices.flatMap((o) => o.dishIds.map((d) => d.dishId)); assert.ok(!all.includes('rajma')); assert.match(s.plan.meals.dinner.choices[0].why, /gobhi/);
+  const r = (await x.ok('POST', '/options', { date: D(2), meal: 'dinner', cards: [], shown: all, fresh: true, none: true })).options; assert.match(r[0].why, /gobhi/);
 });

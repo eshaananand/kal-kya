@@ -229,7 +229,7 @@ export function buildMeal(c, meal, date, opts = {}) {
     if (k.state !== 'leftover' || used.has(k.id)) continue;
     const d = k.dishId ? dishOf(c, k.dishId) : k.ing === 'rice' ? BY_ID.rice : k.ing === 'roti' ? BY_ID.roti : ING_BY_ID[k.ing]?.fresh && !MEATS.includes(k.ing) ? allDishes(c).filter((x) => x.slot === 'sabzi' && x.ing[0] === k.ing && x.regions.some((g) => (c.prefs.regions || []).includes(g))).sort((a, b) => a.ing.length - b.ing.length)[0] : null; // "aloo ki sabzi bachi hai"
     const slot = d && slots.find((s) => s === d.slot || (s === 'sabzi2' && d.slot === 'sabzi')) || (d && !opts.veg && d.slot === 'nonveg' ? 'nonveg' : d && ['one', 'nonvegone'].includes(d.slot) ? 'one' : null);
-    if (d && slot && !blocked(c, d, date) && !items.some((i) => i.slot === slot)) { items.push({ slot, dishId: d.id, why: 'finish the leftover first', leftover: true }); used.add(k.id); slots = slots.filter((s) => s !== slot && !(slot === 'one' && ['roti', 'rice', 'dal', 'sabzi', 'sabzi2', 'sambar'].includes(s))); }
+    if (d && slot && !blocked(c, d, date) && !items.some((i) => i.slot === slot)) { items.push({ slot, dishId: d.id, why: 'uses the leftover', leftover: true }); used.add(k.id); slots = slots.filter((s) => s !== slot && !(slot === 'one' && ['roti', 'rice', 'dal', 'sabzi', 'sabzi2', 'sambar'].includes(s))); }
   }
   // Chicken at home is planned once, on the first day it fits, not on every day until it is eaten.
   const meatOf = (d, m) => (c.plans?.[d]?.meals?.[m]?.items || []).flatMap((i) => dishOf(c, i.dishId)?.ing || []).filter((g) => MEATS.includes(g)), day0 = c.activeDays?.at(-1) || date;
@@ -250,12 +250,13 @@ export function buildMeal(c, meal, date, opts = {}) {
   // First days: only what this home told us it makes, or a dish for food they have at home that none of their own dishes uses.
   const mineIds = own(c, meal), spare = kitchen.filter((k) => k.state !== 'leftover' && !used.has(k.id) && ING_BY_ID[k.ing]?.fresh && !mineIds.some((i) => dishOf(c, i)?.ing.includes(k.ing))).map((k) => k.ing);
   const today1 = MEALS.filter((m) => m !== meal).flatMap((m) => (c.plans?.[date]?.meals?.[m]?.items || []).map((i) => i.dishId));
-  let only = asking(c) && enough(c, meal) && !opts.shown && !opts.wish; const near1 = meal === 'breakfast' ? [] : own(c, meal === 'lunch' ? 'dinner' : 'lunch'), fixed1 = fixedAhead(c, date), eaten1 = eatenMap(c, date);
+  let only = asking(c) && enough(c, meal) && (!opts.shown || opts.mine) && !opts.wish; if (opts.mine && mineIds.length) only = true; const near1 = meal === 'breakfast' ? [] : own(c, meal === 'lunch' ? 'dinner' : 'lunch'), fixed1 = fixedAhead(c, date), eaten1 = eatenMap(c, date);
   // Their own dishes for this meal first; then, rather than the same dal two days running, one they make at the other meal. What is fixed close by waits for its day.
   const ours = (l) => {
     const a = l.filter((x) => mineIds.includes(x.dish.id) || fresh(x.dish).slice(0, 1).some((g) => spare.includes(g))); if (!a.length) return a;
-    const free = (x) => !today1.includes(x.dish.id) && !fixed1.has(x.dish.id), rested = (x) => free(x) && (eaten1.get(x.dish.id) ?? 9) > 1;
-    for (const t of [a.filter(rested), l.filter((x) => near1.includes(x.dish.id) && rested(x)), a.filter(free)]) if (t.length) return t;
+    const free = (x) => !today1.includes(x.dish.id) && !fixed1.has(x.dish.id), rested = (x) => free(x) && (eaten1.get(x.dish.id) ?? 9) > 1, newHere = (x) => !opts.shown?.includes(x.dish.id);
+    const near2 = l.filter((x) => near1.includes(x.dish.id));
+    for (const t of [...(opts.shown ? [[...a, ...near2].filter((x) => rested(x) && newHere(x)), [...a, ...near2].filter((x) => free(x) && newHere(x))] : []), a.filter(rested), near2.filter(rested), a.filter(free)]) if (t.length) return t;
     return meal === 'breakfast' ? a.filter((x) => !fixed1.has(x.dish.id)) : [];
   };
   const listFor = (slot) => {
@@ -397,15 +398,15 @@ export function tasksFor(c, date) {
 }
 // The dish that makes one idea different from another.
 const lead = (m) => ['one', 'nonveg', 'breakfast', 'sabzi', 'dal', 'sambar'].map((s) => m.items.find((x) => x.slot === s)).find(Boolean);
-export function options(c, meal, date, n = 3, wish = null, before = []) {
+export function options(c, meal, date, n = 3, wish = null, before = [], how = {}) {
   const now = (c.plans?.[date]?.meals?.[meal]?.items || []).filter((i) => !STAPLES.includes(i.slot)).map((i) => i.dishId); // an idea is never the meal already on the plate
   if (!before.length && n > 1) before = now;
   const shown = [...(before.length ? before : now)];
   const out = [], seen = new Set(before);
   for (let i = 0; out.length < n && i < 14; i++) {
-    const m = buildMeal(c, meal, date, { salt: 'opt' + i, wish, shown });
+    const m = buildMeal(c, meal, date, { salt: 'opt' + i, wish, shown, ...how });
     if (i && m.items.length) { const main = lead(m); if (main) {
-      const alt = inStock(c, candidates(c, meal, main.slot, date, { kitchen: kitchenFor(c, date), items: m.items.filter((x) => x !== main), salt: 'opt' + i, wish, shown }), main.slot, date).filter((x) => !seen.has(x.dish.id) && (wish !== 'quick' || x.dish.mins <= 25))[0];
+      const alt = inStock(c, candidates(c, meal, main.slot, date, { kitchen: kitchenFor(c, date), items: m.items.filter((x) => x !== main), salt: 'opt' + i, wish, shown }), main.slot, date).filter((x) => !seen.has(x.dish.id) && (wish !== 'quick' || x.dish.mins <= 25) && (!how.veg || !x.dish.ing.some((g) => MEATS.includes(g))) && (!how.mine || known(c, x.dish)) && (!how.uses || x.dish.ing.some((g) => how.uses.includes(g))))[0];
       if (alt) { main.dishId = alt.dish.id; main.why = alt.why[0] || ''; } } }
     const main = lead(m);
     if (!main || seen.has(main.dishId)) continue;
@@ -414,6 +415,38 @@ export function options(c, meal, date, n = 3, wish = null, before = []) {
     seen.add(main.dishId); out.push({ meal, items: m.items }); shown.push(...m.items.filter((x) => !STAPLES.includes(x.slot)).map((x) => x.dishId)); // the next idea should look different
   }
   return out;
+}
+/** A few really different meals: no dish twice, some veg food even on a non-veg day, their own dishes first, and food at home on top. */
+export function makeList(c, meal, date, { n = 4, first = null, before = [], wish = null } = {}) {
+  const main = (l) => l.filter((i) => !STAPLES.includes(i.slot)).map((i) => i.dishId), list = first ? [first] : [], spare = [], day1 = addDays(date, -1), just = new Set([[day1, MEALS], [date, MEALS.filter((m) => m !== meal)]].flatMap(([d, l]) => l.flatMap((m) => (c.plans?.[d]?.meals?.[m]?.status === 'accepted' ? main(c.plans[d].meals[m].items) : [])))), meaty = (o) => o.items.some((i) => dishOf(c, i.dishId)?.ing.some((g) => MEATS.includes(g))), light = (o) => wish !== 'light' || !o.items.some((i) => dishOf(c, i.dishId)?.heavy);
+  const told = own(c, meal).length > 0, allOwn = told && asking(c) && enough(c, meal) && !before.length && !wish;
+  const again1 = (o) => o.items.some((i) => !STAPLES.includes(i.slot) && !i.leftover && (just.has(i.dishId) || list.filter((y) => main(y.items).includes(i.dishId)).length > 1)); // eaten just now, or twice in this list already
+  const veggies = kitchenFor(c, date).filter((k) => k.state !== 'leftover' && ING_BY_ID[k.ing]?.fresh && !['onion', 'tomato', 'curd', 'milk'].includes(k.ing) && !spent(c, k, date)).map((k) => k.ing), usesIt = () => list.some((o) => o.items.some((i) => dishOf(c, i.dishId)?.ing.some((g) => veggies.includes(g))));
+  const sameVeg = (o) => { const g = (y) => y.items.filter((i) => !STAPLES.includes(i.slot)).flatMap((i) => dishOf(c, i.dishId)?.ing || []).filter((x) => veggies.includes(x)), u = g(o); return u.length > 0 && list.some((y) => g(y).some((x) => u.includes(x))); };
+  const add = (k, how, w = wish) => { if (k <= 0) return; const seen = [...before, ...list.flatMap((o) => main(o.items))]; for (const o of options(c, meal, date, k + 3, w, seen, how)) { if (k <= 0 || list.length >= n) break; if (!light(o) || (how.uses && !o.items.some((i) => dishOf(c, i.dishId)?.ing.some((g) => how.uses.includes(g))))) continue; if (again1(o) || sameVeg(o) || list.some((y) => sameMeal(y, o))) { spare.push(o); continue; } list.push(o); k--; } };
+  if (veggies.length && !usesIt() && told) add(1, { uses: veggies, mine: true });
+  if (veggies.length && !usesIt() && (!told || before.length || !asking(c))) add(1, { uses: veggies }); // food they told us about comes first
+  if (!first && !list.length) add(1, {});
+  const meat = !!list[0] && meaty(list[0]) && meal !== 'breakfast'; if (meat) { if (!wish) add(1, {}); add(told ? 1 : 2, { veg: true, mine: told }); }
+  if (told) add((allOwn ? n : n - 1) - list.length, { mine: true, veg: meat });
+  add(n - list.length, { veg: meat || !!wish });
+  if (wish && list.length < 3) add(3 - list.length, { veg: true }, null);
+  while (list.length < 3 && spare.length) { const o = spare.shift(); if (!list.some((y) => main(y.items).join() === main(o.items).join())) list.push(o); }
+  for (const o of list) if (told && !asking(c) && o !== first && o.items.some((i) => !STAPLES.includes(i.slot) && !known(c, dishOf(c, i.dishId)))) o.why = 'new idea';
+  const uses = (o) => o.items.some((i) => /^(uses|finish)/.test(i.why || '') || i.leftover); return [...list.filter(uses), ...list.filter((o) => !uses(o))];
+}
+/** What could be made for a meal: a short list to pick from. Their own dishes first; after the first days, one of them may be new. Kept until something changes, so the list does not move while they think. */
+const sameMeal = (a, b) => { const f = (o) => o.items.filter((i) => !STAPLES.includes(i.slot)).map((i) => i.dishId), x = f(a), y = f(b); return x.some((i) => y.includes(i)); };
+export function choices(c, meal, date, n = 4) {
+  const x = c.plans?.[date]?.meals?.[meal]; if (!x || x.status !== 'suggested') return [];
+  const main = (l) => l.filter((i) => !STAPLES.includes(i.slot)).map((i) => i.dishId), key = [x.items.map((i) => i.dishId), (c.kitchen || []).map((k) => k.id + k.state), MEALS.filter((m) => m !== meal && c.plans[date].meals[m]?.status === 'accepted').map((m) => main(c.plans[date].meals[m].items)), asking(c)].join('/');
+  if (x.choices?.key === key) { const l = x.choices.list.filter((o) => o.items.every((i) => dishOf(c, i.dishId) && !blocked(c, dishOf(c, i.dishId), date))); if (l.length > 1) return l; }
+  const list = makeList(c, meal, date, { n, first: { meal, items: x.items } });
+  x.choices = { key, list }; return list;
+}
+/** They looked at the list and took one: the others count a very little less, so what is never picked slowly leaves. */
+export function passed(c, meal, date, chosen, day) {
+  for (const o of c.plans?.[date]?.meals?.[meal]?.choices?.list || []) { const d = lead(o); if (d && !chosen.includes(d.dishId)) learn(c, meal, d.dishId, -0.25, day); }
 }
 export function summary(c, date) {
   const top = (m) => Object.entries(c.taste?.[m] || {}).map(([id, x]) => [dishOf(c, id), faded(x, date)]).filter(([d, s]) => d && s >= 1.1 && !STAPLES.includes(d.slot)).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([d]) => ({ id: d.id, name: d.name }));

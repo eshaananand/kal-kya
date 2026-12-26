@@ -97,6 +97,13 @@ const LATER = /ke liye (?:rakh|bach)|bacha ke rakh|के लिए (?:रख|�
 const namesOf = (c) => allDishes(c).map((d) => [d.id, [d.name.toLowerCase(), ...ka(d.name.toLowerCase()), ...(DISH_ALIAS[d.id] || []), ...(DISH_DEVA[d.id] ? [DISH_DEVA[d.id]] : [])]]);
 // The dish whose name is exactly these words, or null.
 /** Only the well-known other spellings: "chiken" is chicken. */
+/** "rajma chawl", "choley rice": other readings of a name, one letter away from words in dishes we know. The caller keeps one only if it is a real dish. */
+export function nearNames(c, name) {
+  const near = (a, b) => { if (Math.abs(a.length - b.length) > 1 || a[0] !== b[0]) return false; let i = 0; while (i < a.length && a[i] === b[i]) i++; const x = a.slice(i), y = b.slice(i); return x.slice(1) === y || x === y.slice(1) || x.slice(1) === y.slice(1) || (x[0] === y[1] && x[1] === y[0] && x.slice(2) === y.slice(2)); };
+  const words = new Set(['chawal', 'chaval', 'rice', 'roti', ...namesOf(c).flatMap(([, l]) => l.flatMap((n) => n.split(/\s+/)))].filter((w) => /^[a-z]{4,}$/.test(w))); let outs = [''], odd1 = 0;
+  for (const w of String(name).toLowerCase().split(/\s+/)) { let to = [w]; if (/^[a-z]{4,}$/.test(w) && !words.has(w) && !COMMON.has(w)) { const l = [...words].filter((x) => near(w, x)); if (l.length) { to = l.slice(0, 5); odd1++; } } outs = outs.flatMap((o) => to.map((x) => (o ? o + ' ' : '') + x)).slice(0, 12); }
+  return odd1 ? outs : [];
+}
 export const respell = (t) => spell(norm(String(t || ''))).replace(/_/g, ' ');
 export function dishNamed(c, name) { const n = norm(String(name || '')); return (n && namesOf(c).find(([, names]) => names.includes(n))?.[0]) || null; }
 
