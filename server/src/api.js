@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import { BY_ID, REGIONS, ALLERGENS, MEATS, ING_BY_ID, INGREDIENTS, MAYBE_NUTS, ROOTS, label } from './dishes.js';
 import * as E from './engine.js';
-import { understand, readBack, dishNamed } from './understand.js';
+import { understand, readBack, dishNamed, respell } from './understand.js';
+import { common, guess, isMeat, meatWords } from './usual.js';
+import { BREAD } from './pairs.js';
 import { askAI, aiReady, MODEL } from './ai.js';
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -39,6 +41,8 @@ function readPrefs(p = {}, old = {}) {
 // Spelling in Roman letters differs from home to home: daal and dal, choley and chole, gobi and gobhi are the same.
 const fold = (t) => t.toLowerCase().replace(/ph/g, 'f').replace(/w/g, 'v').replace(/ee/g, 'i').replace(/oo/g, 'u').replace(/(.)\1+/g, '$1').replace(/ey\b/g, 'e').replace(/y/g, 'i').replace(/i+/g, 'i').replace(/([bdgkptj])h/g, '$1');
 const likes = (name, q) => { const n = fold(name); return fold(q).split(/\s+/).filter(Boolean).every((w) => n.includes(w)); };
+// Words that say how, not what: "aloo ki sabzi", "rajma chawal".
+const FILL = new Set(['ki', 'ke', 'ka', 'vali', 'vala', 'sabzi', 'sabji', 'subzi', 'chaval', 'rice', 'roti', 'drai', 'fri', 'masala', 'kuri', 'curi', 'vit', 'and', 'simple', 'ghar', 'wali'].map((w) => fold(w)));
 export function createApi({ store, testClock = false, adminKey = '', ai = { ask: askAI, ready: aiReady } }) {
   const clock = (req) => { const t = testClock && req.headers['x-now']; return t ? new Date(t) : new Date(); };
   const today = (now) => new Date(now.getTime() + 5.5 * 3600e3).toISOString().slice(0, 10); // India time
@@ -56,20 +60,81 @@ export function createApi({ store, testClock = false, adminKey = '', ai = { ask:
   const prepText = (t, date, day, now, meal) => { if (now && t && date === day && /tonight|overnight/.test(t)) { const h = hourOf(now); if ({ breakfast: h >= 11, lunch: h >= 16, dinner: h >= 23 }[meal]) return null; if (meal === 'dinner' && h < 11 && /^Soak/.test(t)) return t.replace(/ tonight.*/, ' this morning'); } const n = date && day ? E.daysBetween(day, date) : 1; return t && n <= 0 && /tonight|overnight/.test(t) ? 'Only if it is already soaked or ready' : t && n > 1 ? t.replace(/\btonight\b/, n === 2 ? 'tomorrow night' : `on ${dayWord(E.addDays(date, -1), day)} night`) : t; };
   const noteFor = (c, d) => { const a = c.prefs.avoid || [], nut = a.some((x) => ['nuts', 'peanut', 'cashew', 'almond'].includes(x)); return [E.noOnion(c) && !c.prefs.jain && d.onion === 'opt' && 'Make without onion and garlic', nut && MAYBE_NUTS.has(d.id) && (/chutney|dosa|idli|uttapam|appam|vada/i.test(d.name) ? 'Check the chutney has no nuts' : 'Make without nuts')].filter(Boolean).join('. '); };
   const meaty = (d) => !!d && d.ing.some((i) => MEATS.includes(i));
-  const itemView = (c, i, date, day, now, meal) => { const d = E.dishOf(c, i.dishId); return { slot: i.slot, dishId: i.dishId, meat: meaty(d), out: i.leftover ? [] : d.ing.filter((g) => E.isOut(c, g, date) && !c.plans?.[date]?.tasks?.['get:' + g]?.done).map((g) => label(g)), name: i.leftover ? `Leftover ${d.name.toLowerCase()}` : d.name, mins: i.leftover ? 5 : d.mins, why: i.why, prep: i.leftover || c.plans?.[date]?.ready?.includes(d.id) ? null : prepText(d.prep, date, day, now, meal), note: noteFor(c, d) }; };
+  const itemView = (c, i, date, day, now, meal) => { const d = E.dishOf(c, i.dishId); return { slot: i.slot, dishId: i.dishId, meat: meaty(d), out: i.leftover ? [] : d.ing.filter((g) => E.isOut(c, g, date) && !c.plans?.[date]?.tasks?.['get:' + g]?.done).map((g) => label(g)), name: i.leftover ? `Leftover ${d.name.toLowerCase()}` : d.name, mins: i.leftover ? 5 : d.mins, why: i.why || (c.usual && !i.leftover && !['roti', 'rice', 'curd', 'salad', 'pickle', 'sweet'].includes(i.slot) && !E.MEALS.some((m) => c.usual[m]?.includes(d.id) || c.taste?.[m]?.[d.id]) ? 'new idea' : ''), prep: i.leftover || c.plans?.[date]?.ready?.includes(d.id) ? null : prepText(d.prep, date, day, now, meal), note: noteFor(c, d) }; };
   const planView = (c, date, day, me, now) => { const p = E.ensurePlan(c, date); return { date, meals: Object.fromEntries(E.MEALS.map((m) => { const x = p.meals[m]; return [m, { status: x.status, by: x.by || '', canUndo: !!x.prev, items: ['out', 'skip'].includes(x.status) ? [] : x.items.map((i) => itemView(c, i, date, day, now, m)) }]; })), suggestions: p.suggestions.filter((s) => s.status === 'open').map((s) => ({ id: s.id, meal: s.meal, dishIds: s.dishIds, name: s.dishIds.map((i) => E.dishOf(c, i)?.name).filter(Boolean).join(' and '), who: s.who, mine: s.by === me?.id, by: s.by })), tasks: E.tasksFor(c, date).map((t) => ({ ...t, text: prepText(t.text, date, day, now, t.meal) })).filter((t) => t.text) }; };
+  // ---- The home's own dishes: told in setup, in the first days' questions, or in Our home. ----
+  const clip = (d) => ({ id: d.id, name: d.name, meat: meaty(d) });
+  /** A typed name becomes a dish we know, or a new one with what its name tells us. `open`: foods to ask about before it can be planned. */
+  function resolve(c, text, meal, again = false) {
+    let name = clean(String(text ?? '').replace(/<[^<>]*>/g, ' '), 200); if (name.length < 2 || !/\p{L}{2}/u.test(name)) return [];
+    if (name.length > 40) return [{ name: name.slice(0, 24).trim() + '…', problem: 'This is too long. Type only the name of the dish' }];
+    // "chiken curry" is chicken curry. A new dish keeps the name as typed, but what is in it is read from the corrected words.
+    if (!again && !dishNamed(c, name)) { const t = tidy(c, name, meal); if (t !== name.toLowerCase()) { const r = resolve(c, t, meal, true); if (r.length && r.every((x) => x.id)) return r.map((x) => ({ ...x, was: name })); const plain = meatWords(respell(name)); if (plain !== name.toLowerCase()) { const x = resolve(c, plain, meal, true); return x.map((y) => ({ ...y, was: name })); } } }
+    let id = dishNamed(c, name) || E.allDishes(c).find((d) => fold(d.name) === fold(name))?.id;
+    let ids = id ? [id] : [];
+    if (!id) { const u = understand(c, name + ' banana hai', { today: '2026-01-01', date: '2026-01-02', meal, pending: [] }); if (!u.missed.length && !u.fixed.length) ids = u.cards.filter((k) => k.kind === 'suggest' && k.dishId && fold(name).split(/\s+/).filter((w) => !FILL.has(w)).every((w) => [E.dishOf(c, k.dishId).name, ...E.dishOf(c, k.dishId).ing.filter((i) => ING_BY_ID[i]?.fresh && !['tomato', 'onion', 'curd', 'coconut'].includes(i)).slice(0, 1).flatMap((i) => ING_BY_ID[i].names || [])].some((n) => fold(n).split(/\s+/).some((y) => y === w || (w.length > 3 && (y.startsWith(w.slice(0, -1)) || (w.startsWith(y) && y.length > 3))))))).map((k) => k.dishId); }
+    if (ids.length) return [...new Set(ids)].map((i) => { const d = E.dishOf(c, i); return { ...clip(d), problem: E.blocked(c, d) || '' }; });
+    const g = guess(name, meal), rules = [...(c.prefs.avoid || []), ...(c.prefs.jain ? ['jain'] : [])], d = { id: '', name: name.replace(/^./, (x) => x.toUpperCase()), ing: g.ing, onion: null };
+    return [{ name: d.name, fresh: true, meat: meaty(d), problem: E.blocked(c, d) || '', open: rules.filter((a) => !g.ing.some((i) => (ALLERGENS[a] || [a]).includes(i))).map((a) => ({ id: a, name: a === 'jain' ? 'Onion, garlic or roots' : label(a) })) }];
+  }
+  function tidy(c, name, meal) { let t = meatWords(respell(name)); const u = understand(c, name + ' banana hai', { today: '2026-01-01', date: '2026-01-02', meal, pending: [] }); for (const [a, b] of u.fixed) t = t.replace(a, b); return t; }
+  /** Dishes sent by the app: known ids, or new names (with the foods the family was asked about). Returns dishes that suit the home. */
+  function take(c, list, meal) {
+    const out = [];
+    for (const x of (Array.isArray(list) ? list : []).slice(0, 60)) {
+      let d = typeof x === 'string' ? E.dishOf(c, x) : null;
+      if (!d && x && typeof x === 'object') { const name = clean(x.name, 40); if (name.length < 2) continue; const r = resolve(c, name, meal), id = r.length === 1 && r[0].id; d = id ? E.dishOf(c, id) : E.allDishes(c).find((y) => y.name.toLowerCase() === name.toLowerCase());
+        if (!d && (c.customDishes || []).length < 200) { const g = guess(name, meal), has = (Array.isArray(x.has) ? x.has : []).flatMap((a) => (Object.hasOwn(ALLERGENS, a) ? ALLERGENS[a].slice(0, 1) : ING_BY_ID[a] ? [a] : [])); d = { id: 'c-' + rid(6), name: name.replace(/^./, (y) => y.toUpperCase()), slot: g.slot, meals: meal === 'breakfast' ? ['breakfast'] : ['lunch', 'dinner'], regions: ['*'], ing: [...new Set([...g.ing, ...has])], mins: 25, gravy: false, heavy: false, onion: null, tiffin: false, usesLeftover: null, prep: null, custom: true, asked: (Array.isArray(x.asked) ? x.asked : []).filter((a) => typeof a === 'string').slice(0, 30) }; (c.customDishes ??= []).push(d); } }
+      if (d && !d.forgot && !E.blocked(c, d) && !out.includes(d)) out.push(d);
+    }
+    return out;
+  }
+  function setUsual(c, usual, day) {
+    const was = c.usual || {}; c.usual = { ...was };
+    for (const m of E.MEALS) { if (!Array.isArray(usual?.[m])) continue; const ids = take(c, usual[m], m).map((d) => d.id), old = was[m] || [];
+      for (const i of ids) if (!old.includes(i)) { c.never = c.never.filter((x) => x !== i); E.learn(c, m, i, 2, day); } c.usual[m] = ids; }
+    for (const i of new Set(E.MEALS.flatMap((m) => was[m] || []))) { for (const m of E.MEALS) if (was[m]?.includes(i) && !c.usual[m]?.includes(i)) E.forget(c, i, E.MEALS.some((y) => c.usual[y]?.includes(i)) ? m : undefined); }
+  }
+  const addUsual = (c, m, d) => { if (!c.usual || ['roti', 'rice', 'curd', 'salad', 'pickle'].includes(d.slot)) return; const l = (c.usual[m] ??= []); if (!l.includes(d.id)) l.push(d.id); };
+  /** Puts exactly these dishes on a day, with roti or rice where the food needs it. Nothing of ours is added. */
+  function fix(c, me, date, m, list, day, amount) {
+    const p = ((c.plans ??= {})[date] ??= { meals: {}, suggestions: [], tasks: {} }), x = (p.meals[m] ??= { items: [], status: 'suggested' }), prev = snap(x); p.date = date;
+    x.items = (['out', 'skip'].includes(x.status) ? [] : x.items).filter((i) => ['roti', 'rice'].includes(i.slot) && !i.leftover); if (!x.items.length && m !== 'breakfast') { const s = E.plateFor(c, m, date).find((y) => ['roti', 'rice'].includes(y)) || 'roti'; x.items = [{ slot: s, dishId: s, why: '' }]; }
+    const L = [...list].sort((a, b) => ['one', 'nonvegone', 'breakfast'].includes(b.slot) - ['one', 'nonvegone', 'breakfast'].includes(a.slot)), side = L.filter((d) => ['roti', 'rice'].includes(d.slot)); L.forEach((d, i) => putDish(c, p, m, d, L.slice(0, i).map((y) => y.id)));
+    const goes = L.map((d) => BREAD[d.id]).find(Boolean)?.find((i) => ['roti', 'rice'].includes(i)); if (goes && !side.length) for (const i of x.items) if (['roti', 'rice'].includes(i.slot) && !BREAD[L.find((d) => BREAD[d.id]).id].includes(i.dishId) || (i.dishId === 'roti' && goes === 'rice')) Object.assign(i, { slot: goes, dishId: goes }); // kadhi and rajma go with rice
+    if (side.length) x.items = x.items.filter((i) => !['roti', 'rice'].includes(i.slot) || side.some((d) => d.id === i.dishId));
+    x.prev = prev; x.status = 'accepted'; x.touched = true; x.by = me.name; delete x.eaten; list.forEach((d) => E.learn(c, m, d.id, amount, day)); prev.learned = Object.fromEntries(list.map((d) => [d.id, amount]));
+  }
+  // ---- First three days: we ask before we suggest. One question at a time, by the time of day. ----
+  const DUE = { breakfast: 9, lunch: 13, dinner: 20 };
+  function askCard(c, day, now) {
+    if (!c.ask) return c.usual || c.asks?.more ? null : { kind: 'more' }; // a home from before this was asked
+    const n = c.activeDays.length, a = c.asks?.[day] || {}, h = hourOf(now);
+    if (E.asking(c)) {
+      const last = [...E.MEALS].reverse().find((x) => h >= DUE[x]), m = a.stop > h || h < 4 || (c.asks?.skips || 0) >= 3 || !last || a[last] ? null : last; // only the meal just gone, never a pile of old ones; three skips and we stop asking
+      if (m) { const x = c.plans?.[day]?.meals?.[m]; return { kind: 'ate', meal: m, planned: x?.status === 'accepted' ? x.items.filter((i) => !['roti', 'rice', 'curd', 'salad', 'pickle'].includes(i.slot)).map((i) => E.dishOf(c, i.dishId)?.name).filter(Boolean).join(' and ') || null : null }; }
+      const t = c.plans?.[E.addDays(day, 1)]; if (!a.plan && (n === 1 || h >= 12) && E.MEALS.every((x) => !t?.meals?.[x] || (t.meals[x].status === 'suggested' && !t.meals[x].touched))) return { kind: 'plan' };
+      return null;
+    }
+    if (n >= 4 && !c.asks?.ahead) return { kind: 'ahead' };
+    if (n >= 5 && !c.asks?.more && c.asks?.ahead !== day) return { kind: 'more' };
+    return null;
+  }
+  const usualView = (c) => Object.fromEntries(E.MEALS.map((m) => [m, (c.usual?.[m] || []).map((i) => E.dishOf(c, i)).filter((d) => d && !d.forgot && !E.blocked(c, d)).map(clip)]));
   function question(c, day) {
+    if (E.asking(c)) return null; // the first days have their own questions
     if (c.qPausedUntil && day < c.qPausedUntil) return null;
-    if (c.activeDays.length < 2 || c.qLast === day) return null;
+    if (c.activeDays.length < 2 || c.qLast === day || c.asks?.ahead === day || c.asks?.more === day) return null;
     const q = QUESTIONS.find((x) => !(x.id in (c.answered || {})) && !(c.skipped?.[x.id] && E.daysBetween(c.skipped[x.id], day) < 6) && (!x.when || x.when(c)));
     return q ? { id: q.id, text: q.text, options: q.options } : null;
   }
   function view(c, me, date, now) {
     const day = today(now), n = c.activeDays.reduce((s, d, i, l) => s + (i ? Math.min(2, E.daysBetween(l[i - 1], d)) : 1), 0); // one missed day still counts as a day
-    const y = c.plans?.[day], madeAsk = y && !y.madeAsked && c.activeDays.length >= 2 && c.activeDays.length % 2 ? E.MEALS.filter((m) => y.meals[m]?.status === 'accepted' && hourOf(now) >= { breakfast: 11, lunch: 15, dinner: 20 }[m]).slice(-1)[0] : null; // one small card a day at most, and only about a meal that is over
+    const ask = askCard(c, day, now), fixed = Object.entries(c.plans || {}).filter(([d]) => d >= day && E.daysBetween(day, d) <= 34).flatMap(([d, p]) => E.MEALS.filter((m) => p.meals?.[m] && (p.meals[m].fixed || p.meals[m].status === 'out')).map((m) => ({ date: d, meal: m, out: p.meals[m].status === 'out', names: p.meals[m].status === 'out' ? [] : p.meals[m].items.map((i) => E.dishOf(c, i.dishId)?.name).filter(Boolean) }))).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    const y = c.plans?.[day], madeAsk = !E.asking(c) && y && !y.madeAsked && c.activeDays.length >= 2 && c.activeDays.length % 2 ? E.MEALS.filter((m) => y.meals[m]?.status === 'accepted' && hourOf(now) >= { breakfast: 11, lunch: 15, dinner: 20 }[m]).slice(-1)[0] : null; // one small card a day at most, and only about a meal that is over
     return { taught: [...(c.customDishes || []).filter((d) => !d.forgot).map((d) => ({ word: d.name, what: E.blocked(c, d) || 'A dish you make' })), ...Object.entries(c.words || {}).map(([w, v]) => ({ word: w, what: v.skip ? 'Ignored' : `Means ${v.say}` }))], today: day, assistantName: c.assistantName, code: c.code, me: { id: me.id, name: me.name, owner: me.id === c.owner }, members: c.members.map((m) => ({ id: m.id, name: m.name })), prefs: c.prefs,
       plan: planView(c, date, day, me, now), finished: Object.keys(c.out || {}).filter((i) => E.isOut(c, i, day)).map((i) => label(i)), kitchen: c.kitchen.filter((k) => (k.state === 'leftover' ? E.daysBetween(k.cooked || k.day, day) <= 2 : E.usable(k, day)) && !((k.state !== 'whole' || k.soon || MEATS.includes(k.ing)) && E.spent(c, k, E.addDays(day, 1), true))).map((k) => ({ id: k.id, name: k.dishId ? E.dishOf(c, k.dishId)?.name : label(k.ing), state: k.state, soon: !!k.soon, amount: k.amount || '', cooked: k.cooked || null, usable: E.usable(k, date), old: k.state === 'leftover' && !!k.cooked && E.daysBetween(k.cooked, day) >= 2 })),
-      phase: phase(c), dayCount: n, summaryDue: n >= 10 && !c.summaryOk, question: madeAsk || (y?.madeAsked && c.activeDays.length % 2) ? null : question(c, day), madeAsk: madeAsk ? { date: day, meal: madeAsk, name: y.meals[madeAsk].items.map((i) => E.dishOf(c, i.dishId)?.name).filter(Boolean).slice(0, 2).join(' and ') } : null, feedN: c.feedN || 0, ai: aiReady() };
+      phase: phase(c), dayCount: Math.max(1, n), summaryDue: n >= 10 && !c.summaryOk, ask, asking: E.asking(c), usual: usualView(c), fixed, question: (ask && c.ask) || madeAsk || (y?.madeAsked && c.activeDays.length % 2) ? null : question(c, day), madeAsk: madeAsk ? { date: day, meal: madeAsk, name: y.meals[madeAsk].items.map((i) => E.dishOf(c, i.dishId)?.name).filter(Boolean).slice(0, 2).join(' and ') } : null, feedN: c.feedN || 0, ai: aiReady() };
   }
   const toDate = (d, day) => { if (!/^\d{4}-\d\d-\d\d$/.test(d || '')) return E.addDays(day, 1); const n = E.daysBetween(day, d); if (Number.isNaN(n) || n < 0 || n > 7) bad('Choose a day within the next week'); return d; };
   const mealName = (m) => (E.MEALS.includes(m) ? m : bad('Choose breakfast, lunch or dinner'));
@@ -143,8 +208,39 @@ export function createApi({ store, testClock = false, adminKey = '', ai = { ask:
       limit('new' + ip, 200, 3600e3); const name = clean(body.name, 24), day = today(now), token = crypto.randomBytes(24).toString('base64url');
       const me = { id: rid(6), name, token: sha(token) };
       const c = { id: crypto.randomUUID(), num: store.nextNum(), code: rid(8), owner: me.id, created: now.toISOString(), assistantName: clean(body.assistantName, 20) || 'Tadka', members: [me], prefs: readPrefs(body.prefs), kitchen: [], taste: {}, never: [], customDishes: [], plans: {}, activeDays: [day], answered: {} };
+      if (body.usual && typeof body.usual === 'object') { c.ask = true; setUsual(c, body.usual, day); }
       E.ensurePlan(c, E.addDays(day, 1)); store.save(c); log(c, 'circle_created', { regions: c.prefs.regions.join('') }, now);
       return { token, ...view(c, me, E.addDays(day, 1), now) };
+    },
+    // Setup asks "What do you usually make?" before the home exists, so these two need no sign-in and keep nothing.
+    'POST /dishlist': ({ body, ip }) => { limit('list' + ip, 300, 3600e3); const c = { prefs: readPrefs(body.prefs), never: [] }; return Object.fromEntries(E.MEALS.map((m) => [m, common(c.prefs.regions, m, (d) => !E.blocked(c, d))])); },
+    'POST /name': ({ body, ip }) => { limit('name' + ip, 600, 3600e3); const c = { prefs: readPrefs(body.prefs), never: [], customDishes: [], plans: {}, kitchen: [], taste: {} }, m = mealName(body.meal); const parts = clean(String(body.text ?? '').replace(/<[^<>]*>/g, ' '), 300).split(/[,;\n]|\band\b|\baur\b|\+/i).map((x) => x.trim()).filter(Boolean).slice(0, 12), long = parts.some((x) => x.length > 40); return { list: long ? resolve(c, parts.find((x) => x.length > 40), m) : parts.flatMap((x) => resolve(c, x, m)) }; },
+    'POST /usual': ({ c, me, body, date, now, day }) => {
+      setUsual(c, body.usual, day); (c.asks ??= {}).more = day; feed(c, me, `${me.name} updated the dishes you make`, now); for (const d of Object.keys(c.plans)) if (d > day) E.refreshOpen(c, d); log(c, 'usual', { n: E.MEALS.reduce((n, m) => n + (c.usual[m]?.length || 0), 0) }, now); store.save(c); return view(c, me, date, now);
+    },
+    // "What was lunch today?" Real meals, so they teach the most.
+    'POST /ate': ({ c, me, body, date, now, day }) => {
+      const m = mealName(body.meal), a = ((c.asks ??= {})[day] ??= {}), p = E.ensurePlan(c, day), x = p.meals[m]; for (const d of Object.keys(c.asks)) if (/^\d/.test(d) && E.daysBetween(d, day) > 3) delete c.asks[d];
+      a[m] = 1;
+      if (body.skip) { const h = hourOf(now), next = Object.values(DUE).find((t) => t > h) || 24; a.stop = next; c.asks.skips = (c.asks.skips || 0) + 1; } // a skip means "not now": quiet until the next meal
+      else if (body.out) { setStatus(c, me, day, m, 'out', now); }
+      else if (body.yes && x.status === 'accepted') { x.items.forEach((i) => E.learn(c, m, i.dishId, 1, day)); x.eaten = true; }
+      else { const list = take(c, body.dishes, m); if (!list.length) bad('Tap a dish, or type its name'); fix(c, me, day, m, list, day, 2); x.eaten = true; for (const d of list) addUsual(c, m, d); E.clearRepeats(c, day); }
+      log(c, 'ate', { meal: m, how: body.skip ? 'skip' : body.out ? 'out' : body.yes ? 'yes' : 'told' }, now); store.save(c); return view(c, me, date, now);
+    },
+    'POST /undoOut': ({ c, me, body, date, now, day }) => { const p = E.ensurePlan(c, date); for (const m of E.MEALS) { const x = p.meals[m]; if (x?.status === 'out' && (!Array.isArray(body.meals) || body.meals.includes(m))) { const old = x.prev; if (old?.items?.length && !['out', 'skip'].includes(old.status)) { delete x.prev; delete x.fixed; Object.assign(x, old); } else delete p.meals[m]; } } E.ensurePlan(c, date); log(c, 'undo', {}, now); store.save(c); return view(c, me, date, now); },
+    'POST /asked': ({ c, me, body, date, now, day }) => { const a = (c.asks ??= {}); if (body.kind === 'plan') (a[day] ??= {}).plan = 1; else if (['ahead', 'more'].includes(body.kind)) a[body.kind] = day; else bad('Unknown question'); log(c, 'asked', { kind: body.kind }, now); store.save(c); return view(c, me, date, now); },
+    // The calendar, and "What are you planning for tomorrow?": the family's own word for a day, up to 4 weeks ahead.
+    'POST /plan': ({ c, me, body, date, now, day }) => {
+      const on = String(body.on || ''), n = /^\d{4}-\d\d-\d\d$/.test(on) ? E.daysBetween(day, on) : -1; if (!(n >= 0 && n <= 28)) bad('Choose a day in the next 4 weeks');
+      const said = []; if (n <= 7) E.ensurePlan(c, on); if (body.asked) ((c.asks ??= {})[day] ??= {}).plan = 1;
+      for (const m of E.MEALS) { const v = body.meals?.[m]; if (!v || typeof v !== 'object') continue; const p = ((c.plans ??= {})[on] ??= { meals: {}, suggestions: [], tasks: {} });
+        if (v.clear) { if (p.meals[m]) { for (const [id, a] of Object.entries(p.meals[m].prev?.learned || {})) E.learn(c, m, id, -a, day); delete p.meals[m]; said.push(`${m} is open again`); } continue; }
+        if (v.out) { if (!p.meals[m]) p.meals[m] = { items: [], status: 'suggested' }; const x = p.meals[m]; if (x.status !== 'out') { x.prev = snap(x); x.status = 'out'; x.by = me.name; } x.fixed = true; said.push(`${m} out`); continue; }
+        const list = take(c, v.dishes, m), no = (Array.isArray(v.dishes) ? v.dishes : []).length && !list.length; if (no) bad("That dish doesn't fit your home's food rules"); if (!list.length) continue;
+        for (const d of list) { const why = E.blocked(c, d, on); if (why) bad(`${d.name}: ${why.replace(/^./, (y) => y.toLowerCase())}.`); } fix(c, me, on, m, list, day, body.asked ? 2.5 : 1); p.meals[m].fixed = true; if (body.asked) for (const d of list) addUsual(c, m, d); /* one special Sunday is not a habit */ said.push(`${m}: ${list.map((d) => d.name).join(', ')}`); }
+      if (said.length) { E.clearRepeats(c, on); if (n <= 7) E.ensurePlan(c, on); feed(c, me, `${me.name} planned ${n > 7 ? on.slice(8) + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+on.slice(5, 7) - 1] : dayWord(on, day)}. ${said.join('. ')}`, now); }
+      log(c, 'plan', { days: n, meals: said.length }, now); store.save(c); return view(c, me, date, now);
     },
     'POST /join': ({ body, now, ip }) => {
       limit('join' + ip, 60, 600e3); const c = store.byCode(clean(body.code, 12).toUpperCase()); if (!c) throw new Fail(404, "That code didn't match a family circle. Check it and try again.");
@@ -228,8 +324,9 @@ export function createApi({ store, testClock = false, adminKey = '', ai = { ask:
     'GET /guide': ({ c, date, day }) => {
       const p = E.ensurePlan(c, date), no = new Set((c.prefs.avoid || []).flatMap((a) => ALLERGENS[a] || [a])), meats = ['nonveg', 'mixed'].includes(c.prefs.diet) ? c.prefs.meats || [] : c.prefs.diet === 'egg' ? ['egg'] : [];
       const fits = (i) => ING_BY_ID[i] && !no.has(i) && (!MEATS.includes(i) || meats.includes(i)) && !(c.prefs.jain && [...ROOTS, 'onion', 'garlic'].includes(i)), at = [...new Set(E.kitchenFor(c, day).filter((k) => !((k.state !== 'whole' || k.soon) && E.spent(c, k, E.addDays(day, 1), true)) && k.state !== 'leftover' && ING_BY_ID[k.ing]).map((k) => k.ing))], uniq = (l) => [...new Set(l)].filter(fits);
+      const ownIngs = Object.entries(E.MEALS.flatMap((m) => c.usual?.[m] || []).flatMap((i) => E.dishOf(c, i)?.ing || []).filter((i) => ING_BY_ID[i]?.fresh && !['onion', 'tomato'].includes(i)).reduce((n, i) => ((n[i] = (n[i] || 0) + 1), n), {})).sort((a, b) => b[1] - a[1]).slice(0, 9).map(([i]) => i);
       const often = Object.entries(c.used || {}).sort((a, b) => b[1] - a[1]).map(([i]) => i), planned = E.MEALS.flatMap((m) => p.meals[m].items.flatMap((i) => E.dishOf(c, i.dishId)?.ing || [])), view1 = (i, on) => ({ ing: i, name: label(i), on, ...(on && c.kitchen.some((k) => k.ing === i && k.state === 'cut') ? { cut: true } : {}) });
-      const home = uniq([...at, ...often, ...meats, 'potato', 'onion', 'tomato', 'spinach', 'cauliflower', 'carrot', 'peas', 'paneer', 'okra', 'curd', 'capsicum', 'beans', 'bottlegourd', 'brinjal', 'cabbage']).slice(0, Math.max(14, at.length + 4));
+      const home = uniq([...at, ...often, ...ownIngs, ...meats, 'potato', 'onion', 'tomato', 'spinach', 'cauliflower', 'carrot', 'peas', 'paneer', 'okra', 'curd', 'capsicum', 'beans', 'bottlegourd', 'brinjal', 'cabbage']).slice(0, Math.max(14, at.length + 4));
       const gone = uniq([...Object.keys(c.out || {}).filter((i) => E.isOut(c, i, date)), 'onion', 'tomato', 'milk', 'curd', ...planned.filter((i) => ING_BY_ID[i]?.fresh), 'potato', 'paneer', 'wheat', 'rice', 'egg', 'bread']).slice(0, 12);
       const cooked = [day, E.addDays(day, -1)].flatMap((d) => E.MEALS.flatMap((m) => (c.plans?.[d]?.meals?.[m]?.status === 'accepted' ? c.plans[d].meals[m].items : []).map((i) => ({ dish: E.dishOf(c, i.dishId), cooked: d })))).filter((x) => x.dish && !['roti', 'curd', 'salad', 'pickle', 'breakfast'].includes(x.dish.slot)).filter((x, i, l) => l.findIndex((y) => y.dish.id === x.dish.id) === i).slice(0, 5).map((x) => ({ dishId: x.dish.id, name: x.dish.name, cooked: x.cooked, on: c.kitchen.some((k) => k.dishId === x.dish.id && k.state === 'leftover') }));
       const now1 = new Set(p.meals.dinner.items.map((i) => i.dishId)), main = (d) => d && ['one', 'nonveg', 'sabzi', 'dal', 'sambar'].includes(d.slot) && d.meals.includes('dinner') && !E.blocked(c, d, date) && !now1.has(d.id);
@@ -308,7 +405,7 @@ export function createApi({ store, testClock = false, adminKey = '', ai = { ask:
         if (act === 'never') { E.learn(c, m, old.dishId, -3, day); c.never = [...new Set([...c.never, old.dishId])]; log(c, 'never', { dish: old.dishId.startsWith('c-') ? 'custom' : old.dishId }, now); }
         if (act === 'remove') x.items = x.items.filter((i) => i !== old);
         else { const slot = act === 'add' ? (SLOTS.includes(body.slot) ? body.slot : bad('Choose what to add')) : old.slot; let d = body.to ? E.dishOf(c, body.to) : null; if (d) { const why = E.blocked(c, d, date); if (why) bad(why); } else d = E.candidates(c, m, slot, date, { kitchen: E.kitchenFor(c, date), items: x.items.filter((i) => i !== old), salt: rid(3) }).find((r) => r.dish.id !== old?.dishId)?.dish; if (!d) { if (act === 'never') x.items = x.items.filter((i) => i !== old); else bad('No other dish fits here. Try adding your own by voice.'); } else { const it = { slot: act === 'swap' && slot !== 'sabzi2' && ['nonveg', 'sabzi', 'dal', 'sambar'].includes(d.slot) ? d.slot : slot, dishId: d.id, why: '' }; if (act === 'swap' && slot !== 'one' && ['one', 'nonvegone'].includes(d.slot) && m !== 'breakfast') { it.slot = 'one'; x.items = [it, ...x.items.filter((i) => ['curd', 'salad', 'pickle', 'sweet'].includes(i.slot))]; } /* biryani replaces the roti, dal and sabzi */ else if (old) x.items[x.items.indexOf(old)] = it; else x.items.push(it); if (body.to) E.learn(c, m, d.id, 1, day); } }
-        if (act === 'swap') { E.learn(c, m, old.dishId, -3, day); if (body.to && E.dishOf(c, body.to)) E.learn(c, m, body.to, 1.5, day); log(c, 'swap', { dish: old.dishId.startsWith('c-') ? 'custom' : old.dishId, meal: m }, now); }
+        if (act === 'swap') { E.learn(c, m, old.dishId, E.own(c, m).includes(old.dishId) ? -1.5 : -3, day); /* their own dish, only not this time */ if (body.to && E.dishOf(c, body.to)) E.learn(c, m, body.to, 1.5, day); log(c, 'swap', { dish: old.dishId.startsWith('c-') ? 'custom' : old.dishId, meal: m }, now); }
         x.prev = prev; x.touched = true; x.by = me.name;
         const now2 = x.items.filter((i) => !prev.items.some((y) => y.dishId === i.dishId)).map((i) => E.dishOf(c, i.dishId).name).join(' and '), was = old && E.dishOf(c, old.dishId).name;
         if (act === 'never') feed(c, me, `${me.name} asked not to see ${was} again. You can bring it back in Our home`, now);
@@ -328,8 +425,9 @@ export function createApi({ store, testClock = false, adminKey = '', ai = { ask:
     'POST /made': ({ c, me, body, date, now, day }) => { const p = c.plans?.[body.date]; if (p && !p.madeAsked) { p.madeAsked = true; const m = mealName(body.meal); p.meals[m].items.forEach((i) => E.learn(c, m, i.dishId, body.yes ? 0.7 : -0.7, day)); log(c, 'made', { yes: !!body.yes }, now); } store.save(c); return view(c, me, date, now); },
     'POST /task': ({ c, me, body, date, now, day }) => { const p = E.ensurePlan(c, date), t = E.tasksFor(c, date).find((x) => x.key === body.key) || bad('That reminder is no longer needed.'); const s = ((p.tasks ??= {})[t.key] ??= {}); if (body.action === 'done') { s.done = !s.done; if (!s.done) feed(c, me, `${me.name}: ${t.text.toLowerCase()} is still to do`, now); if (s.done) { if (t.kind === 'get' && c.out) delete c.out[t.key.slice(4)]; feed(c, me, `${me.name}: ${t.kind === 'get' ? t.text + ' is at home' : t.text.replace(/ tonight.*| a day before/, '') + ', done'}`, now); } } else if (s.by === me.name) delete s.by; else if (s.by) bad(`${s.by} is already on it.`); else { s.by = me.name; feed(c, me, t.kind === 'get' ? `${me.name} will get ${t.text.toLowerCase()}` : `${me.name} will do this: ${t.text.toLowerCase()}`, now); } store.save(c); return view(c, me, date, now); },
     'GET /feed': ({ c, me, q, now }) => { const n = +q.get('since') || 0; return { feedN: c.feedN || 0, items: (c.feed || []).filter((f) => f.n > n && f.by !== me.id && now - new Date(f.t) < 864e5).slice(-5).map(({ n, text }) => ({ n, text })) }; },
-    'GET /reminder': ({ c, now, day }) => { const d = E.addDays(day, 1), p = E.ensurePlan(c, d), open = E.MEALS.filter((m) => p.meals[m].status === 'suggested'), names = open.map((m) => { const n = E.dishOf(c, p.meals[m].items[0]?.dishId)?.name; return n && `${m.replace(/^./, (x) => x.toUpperCase())}: ${n}`; }).filter(Boolean), prep = E.tasksFor(c, d).filter((t) => t.kind === 'prep' && !t.done && !/for an hour/.test(t.text)).map((t) => t.text); store.save(c); return { evening: open.length ? { title: phase(c) === 'brief' ? 'My idea for tomorrow' : "Tomorrow's meals. What do you think?", text: names.join(', ') } : null, night: prep.length ? { title: 'Before you sleep', text: prep.join('. ') + (open.length ? `. ${open.map((m) => m.replace(/^./, (x) => x.toUpperCase())).join(' and ')} still open` : '') } : open.length ? { title: 'Tomorrow is still open', text: 'Take a quick look and choose your meals.' } : null, times: { evening: c.prefs.evening || '18:00', night: c.prefs.night || '21:00' } }; },
-    'POST /forget': ({ c, me, body, date, now }) => { if (typeof body.id === 'string') E.forget(c, body.id, E.MEALS.includes(body.meal) ? body.meal : null); store.save(c); return view(c, me, date, now); },
+    'GET /reminder': ({ c, now, day }) => { const d = E.addDays(day, 1), p = E.ensurePlan(c, d), open = E.MEALS.filter((m) => p.meals[m].status === 'suggested'), names = open.map((m) => { const n = E.dishOf(c, p.meals[m].items[0]?.dishId)?.name; return n && `${m.replace(/^./, (x) => x.toUpperCase())}: ${n}`; }).filter(Boolean), prep = E.tasksFor(c, d).filter((t) => t.kind === 'prep' && !t.done && !/for an hour/.test(t.text)).map((t) => t.text); store.save(c); if (E.asking(c) && open.length === 3) return { evening: { title: 'What are you planning for tomorrow?', text: `Tell me, or pick from your own dishes. ${names.join(', ')}` }, night: prep.length ? { title: 'Before you sleep', text: prep.join('. ') } : { title: 'Tomorrow is still open', text: 'Tell me your plan, or say yes to the one from your dishes.' }, times: { evening: c.prefs.evening || '18:00', night: c.prefs.night || '21:00' } };
+      return { evening: open.length ? { title: phase(c) === 'brief' ? 'My idea for tomorrow' : "Tomorrow's meals. What do you think?", text: names.join(', ') } : null, night: prep.length ? { title: 'Before you sleep', text: prep.join('. ') + (open.length ? `. ${open.map((m) => m.replace(/^./, (x) => x.toUpperCase())).join(' and ')} still open` : '') } : open.length ? { title: 'Tomorrow is still open', text: 'Take a quick look and choose your meals.' } : null, times: { evening: c.prefs.evening || '18:00', night: c.prefs.night || '21:00' } }; },
+    'POST /forget': ({ c, me, body, date, now }) => { if (typeof body.id === 'string') { E.forget(c, body.id, E.MEALS.includes(body.meal) ? body.meal : null); if (c.usual) for (const m of E.MEALS) if (c.usual[m] && (!body.meal || body.meal === m) && !body.id.startsWith('v:')) c.usual[m] = c.usual[m].filter((i) => i !== body.id); } store.save(c); return view(c, me, date, now); },
     'GET /learned': ({ c, now, day }) => { log(c, 'viewed_learned', {}, now); return { ...E.summary(c, day), custom: (c.customDishes || []).map((d) => d.name) }; },
     'POST /member': ({ c, me, body, now }) => { const id = body.remove; if (id !== me.id && me.id !== c.owner) throw new Fail(403, 'Only the person who created the circle can remove others.'); const m = c.members.find((x) => x.id === id) || bad('That person has already left.'); c.members = c.members.filter((x) => x !== m); if (!c.members.length) { store.remove(c); return { left: true }; } if (c.owner === id) c.owner = c.members[0].id; c.code = rid(8); feed(c, null, `${m.name} left the circle`, now); store.save(c); return { left: id === me.id }; },
     'POST /delete': ({ c, me, body }) => { if (me.id !== c.owner) throw new Fail(403, 'Only the person who created the circle can delete it.'); if (body.confirm !== 'DELETE') bad('Please confirm first'); store.remove(c); return { deleted: true }; },
@@ -370,7 +468,7 @@ export function createApi({ store, testClock = false, adminKey = '', ai = { ask:
     try {
       if (route === 'GET /admin/stats') { limit('adm' + ip, 120, 60e3); const k = String(req.headers['x-admin-key'] || ''); if (!adminKey || !crypto.timingSafeEqual(Buffer.from(sha(k)), Buffer.from(sha(adminKey)))) throw new Fail(401, 'That key is not right.'); return [200, stats(now)]; }
       const fn = R[route]; if (!fn) throw new Fail(404, 'Not found');
-      const open = ['POST /circle', 'POST /join', 'GET /invite'].includes(route), day = today(now); let me, date;
+      const open = ['POST /circle', 'POST /join', 'GET /invite', 'POST /dishlist', 'POST /name'].includes(route), day = today(now); let me, date;
       if (!open) { const h = sha(String(req.headers.authorization || '').replace(/^Bearer /, '')); c = store.byToken(h); me = c?.members.find((m) => m.token === h); if (!me) throw new Fail(401, 'Please join or create your circle again.'); if (!['GET /feed', 'GET /reminder'].includes(route) && !c.activeDays.includes(day)) c.activeDays = [...c.activeDays, day].slice(-400); date = toDate(body.date && route !== 'POST /made' ? body.date : url.searchParams.get('date'), day); }
       const out = await fn({ c, me, body, q: url.searchParams, date, now, day, ip });
       if (Date.now() - t0 > 8000) log(c, 'slow', { msg: route + ' took ' + (Date.now() - t0) + ' ms' }, now);
