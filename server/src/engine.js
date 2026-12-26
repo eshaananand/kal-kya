@@ -84,6 +84,9 @@ export function score(c, dish, meal, date, ctx = {}) {
   let s = 0; const why = [];
   const regions = c.prefs.regions || [];
   if (dish.custom) s += 3; else if (dish.regions.some((r) => regions.includes(r))) s += 3; else if (dish.regions.includes('*')) s += 1.5; else s -= 14; // another region's dish only when nothing else fits
+  const turn = meal !== 'breakfast' && regions.length > 1 && !c.prefs.plates?.[meal]?.length && turnOf(c, meal, date), near = turn === 'N' || turn === 'P' ? ['N', 'P'] : [turn];
+  if (turn && !dish.custom && !dish.regions.includes('*') && !dish.regions.some((r) => near.includes(r))) s -= 8; // no rasam with roti: a plate keeps to one kind of food
+  if (dish.id.includes('kuzhambu') && regions[0] !== 'S') s -= 4; // sambar is the one most homes know
   if (EVERYDAY.includes(dish.id)) s += 5; // plain roti, rice and curd unless the family shows otherwise
   const t = taste(c, meal, dish.id, date); s += t * 1.2;
   // A dish turned down at lunch is a weaker "no" at dinner too, and turning down lauki twice says something about lauki.
@@ -114,38 +117,51 @@ const fresh = (d) => d.ing.filter((i) => ING_BY_ID[i]?.fresh && i !== 'tomato' &
 function vegTaste(c, date) {
   const map = new Map(); for (const m of MEALS) for (const [id, x] of Object.entries(c.taste?.[m] || {})) { const d = dishOf(c, id), main = d && fresh(d)[0]; if (main) map.set(main, (map.get(main) || 0) + faded(x, date) * 0.4); } return map;
 }
+const MAINS = ['nonveg', 'sabzi', 'dal', 'sambar', 'one', 'nonvegone'];
 export function candidates(c, meal, slot, date, ctx = {}) {
   const chosen = (ctx.items || []).map((i) => dishOf(c, i.dishId)).filter(Boolean);
   const late = date === c.activeDays?.at(-1); // for today there is no night left to soak anything
   const want = slot === 'sabzi2' ? 'sabzi' : slot; ctx = { ...ctx, eaten: eatenMap(c, date), veg: vegTaste(c, date) };
   // What the same day's other meals already have: no second rajma at dinner.
   const others = MEALS.filter((m) => m !== meal).flatMap((m) => { const x = c.plans?.[date]?.meals?.[m]; return x && !['out', 'skip'].includes(x.status) ? x.items : []; }).map((i) => dishOf(c, i.dishId)).filter((d) => d && !STAPLES.includes(d.slot)), otherIngs = others.flatMap(fresh);
-  return allDishes(c).filter((d) => d.slot === want && d.meals.includes(meal) && !blocked(c, d, date) && !chosen.some((x) => x.id === d.id) && !(late && /tonight|overnight/.test(d.prep || '')))
+  return allDishes(c).filter((d) => (d.slot === want || (ctx.wide && MAINS.includes(want) && MAINS.includes(d.slot))) && d.meals.includes(meal) && !blocked(c, d, date) && !chosen.some((x) => x.id === d.id) && !(late && /tonight|overnight/.test(d.prep || '')))
     .map((d) => {
       const r = score(c, d, meal, date, ctx);
       if (chosen.some((x) => fresh(x).some((i) => fresh(d).includes(i)))) r.s -= 7;
       if (otherIngs.some((i) => fresh(d).includes(i))) r.s -= 3;
       if (others.some((x) => x.id === d.id)) r.s -= 14;
       if (ctx.shown?.includes(d.id)) r.s -= 8;
-      if (d.ing.some((i) => isOut(c, i, date))) r.s -= 7;
+      if (d.ing.some((i) => isOut(c, i, date))) r.s -= 14;
+      if (d.slot === 'roti' && d.id !== 'roti') { const w = d.name.toLowerCase().split(' ')[0]; if (MEALS.some((m) => m !== meal && c.plans?.[date]?.meals?.[m]?.items?.some((i) => dishOf(c, i.dishId)?.name.toLowerCase().includes(w)))) r.s -= 8; } // no puri twice in a day
       if (ctx.wish && !STAPLES.includes(d.slot)) { const w = ctx.wish; r.s += w === 'quick' ? (20 - d.mins) / 2.5 : w === 'light' ? (d.heavy || /paratha|puri|bhature/i.test(d.name) ? -10 : 0) + (d.gravy ? -1 : 1) - (d.mins > 30 ? 3 : 0) : w === 'dry' ? (d.gravy ? -9 : 3) : w === 'new' && !c.taste?.[meal]?.[d.id] ? 3 : 0; }
       if ((want === 'sabzi' || want === 'nonveg') && chosen.some((x) => x.heavy && x.gravy) && d.gravy) r.s -= 6;
       if (want === 'sabzi' && chosen.some((x) => x.gravy) && !d.gravy) r.s += 1.5;
       return { dish: d, score: r.s, why: r.why };
     }).sort((a, b) => b.score - a.score);
 }
-export function plateFor(c, meal) {
+// A home that chose several kinds of food gets each in turn. The one tapped first is the main one and comes most.
+function turnOf(c, meal, date) {
+  const r = c.prefs.regions || []; if (r.length < 2 || !date) return r[0];
+  const round = r.length === 2 ? [r[0], r[0], r[1]] : r.slice(1).flatMap((x) => [r[0], x]);
+  return round[(Math.round(Date.parse(date) / 864e5) * 2 + (meal === 'dinner' ? 1 : 0)) % round.length];
+}
+export function plateFor(c, meal, date) {
   if (meal === 'breakfast') return ['breakfast'];
   const p = c.prefs.plates?.[meal];
-  return p?.length ? p : ['roti', 'dal', 'sabzi'];
+  if (p?.length) return p;
+  const x = turnOf(c, meal, date);
+  return x === 'S' ? ['rice', 'sambar', 'sabzi', 'curd'] : x === 'B' ? ['rice', 'dal', 'sabzi'] : ['roti', 'dal', 'sabzi'];
 }
+// Non-veg comes on a few steady days, spread over the week, so it never piles up. Sunday first, veg days left out.
+const nonvegDays = (p) => { const free = [0, 3, 5, 1, 6, 2, 4].filter((d) => !(p.vegDays || []).includes(d)), f = p.nonvegFreq || 'few'; return f === 'weekends' ? free.filter((d) => [0, 6].includes(d)) : free.slice(0, { most: 6, few: 3, some: 1 }[f] ?? 1); };
 function nonvegDue(c, meal, date) {
   const p = c.prefs;
   if (!['nonveg', 'mixed', 'egg'].includes(p.diet) || (p.vegDays || []).includes(dow(date))) return false;
   const weekend = [0, 6].includes(dow(date));
   if (meal !== (weekend ? 'lunch' : 'dinner')) return false;
   const freq = p.nonvegFreq || 'few';
-  if (freq === 'weekends') return weekend;
+  if (!nonvegDays(p).includes(dow(date))) return false;
+  if (freq === 'weekends') return true;
   const target = { most: 6, few: 3, some: 1 }[freq] ?? 1;
   let n = 0;
   for (let i = 1; i <= 6; i++) { const pl = c.plans?.[addDays(date, -i)]; if (pl && MEALS.some((m) => pl.meals[m]?.items.some((x) => dishOf(c, x.dishId)?.ing.some((g) => MEATS.includes(g))))) n++; }
@@ -154,7 +170,7 @@ function nonvegDue(c, meal, date) {
 const ORDER = ['nonveg', 'one', 'sambar', 'dal', 'sabzi', 'sabzi2', 'roti', 'rice', 'curd', 'salad', 'pickle', 'sweet'];
 export function buildMeal(c, meal, date, opts = {}) {
   const kitchen = kitchenFor(c, date), used = opts.used || new Set(), items = [];
-  let slots = [...plateFor(c, meal)];
+  let slots = [...plateFor(c, meal, date)];
   const add = (slot, pick, extra = {}) => {
     if (!pick) return;
     items.push({ slot, dishId: pick.dish.id, why: pick.why?.[0] || '', ...extra });
@@ -167,8 +183,15 @@ export function buildMeal(c, meal, date, opts = {}) {
     const slot = d && slots.find((s) => s === d.slot || (s === 'sabzi2' && d.slot === 'sabzi'));
     if (d && slot && !blocked(c, d, date) && !items.some((i) => i.slot === slot)) { items.push({ slot, dishId: d.id, why: 'finish the leftover first', leftover: true }); used.add(k.id); slots = slots.filter((s) => s !== slot); }
   }
-  const meatHere = kitchen.some((k) => k.state !== 'leftover' && MEATS.includes(k.ing) && !used.has(k.id) && !(c.prefs.vegDays || []).includes(dow(date)));
-  if (meal !== 'breakfast' && (nonvegDue(c, meal, date) || meatHere)) slots.push('nonveg');
+  // Chicken at home is planned once, on the first day it fits, not on every day until it is eaten.
+  const meatOf = (d, m) => (c.plans?.[d]?.meals?.[m]?.items || []).flatMap((i) => dishOf(c, i.dishId)?.ing || []).filter((g) => MEATS.includes(g)), day0 = c.activeDays?.at(-1) || date;
+  const planned = new Set(Object.keys(c.plans || {}).filter((d) => d >= day0).flatMap((d) => MEALS.filter((m) => !(d === date && m === meal)).flatMap((m) => meatOf(d, m)))), meatToday = MEALS.some((m) => m !== meal && m !== 'breakfast' && meatOf(date, m).length);
+  const meatHere = !meatToday && kitchen.some((k) => !planned.has(k.ing) && k.state !== 'leftover' && MEATS.includes(k.ing) && !used.has(k.id) && !(c.prefs.vegDays || []).includes(dow(date)));
+  if (meal !== 'breakfast' && !opts.veg && ((!meatToday && nonvegDue(c, meal, date)) || meatHere)) {
+    slots.push('nonveg');
+    // One non-veg dish and one sabzi are enough work. Where someone eats only veg, the dal stays for them.
+    slots = slots.filter((s) => s !== 'sabzi2' && !(['dal', 'sambar'].includes(s) && slots.includes('sabzi') && c.prefs.diet !== 'mixed'));
+  }
   // "Pulao or khichdi" beside other dishes means now and then, not on top of a full plate.
   if (slots.includes('one')) {
     const rest = slots.filter((s) => ['roti', 'rice', 'dal', 'sabzi', 'sabzi2', 'sambar'].includes(s)), eaten = eatenMap(c, date), recent = [...eaten].some(([id, n]) => n <= 2 && dishOf(c, id)?.slot === 'one');
@@ -182,6 +205,7 @@ export function buildMeal(c, meal, date, opts = {}) {
     // "Something quick": nothing slower than 25 minutes, unless that slot has no faster dish and the meal would be empty.
     if (opts.wish === 'quick' && !STAPLES.includes(slot)) { const fast = list.filter((x) => x.dish.mins <= 25); if (fast.length || slots.length > 1) list.splice(0, list.length, ...fast); }
     if (!list.length) continue;
+    if (opts.veg || (meal === 'breakfast' && !nonvegDays(c.prefs).includes(dow(date)) && !kitchen.some((k) => MEATS.includes(k.ing)) && list.some((x) => !x.dish.ing.some((i) => MEATS.includes(i))))) list.splice(0, list.length, ...list.filter((x) => !x.dish.ing.some((i) => MEATS.includes(i))));
     if (meal === 'breakfast' && c.prefs.diet === 'mixed') { const veg = list.filter((x) => !x.dish.ing.some((i) => MEATS.includes(i))); if (veg.length) list.splice(0, list.length, ...veg); } // someone here eats veg
     // About one suggestion in seven is something new, among dishes that already score well.
     let pick = list[0];

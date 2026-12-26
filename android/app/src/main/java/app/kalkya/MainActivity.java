@@ -3,15 +3,15 @@ import android.Manifest; import android.app.Activity; import android.content.*; 
 /** Thin shell around the web app: mic, speech, notifications. Everything else updates from the server. */
 public class MainActivity extends Activity {
     static volatile boolean visible;
-    private WebView web; private SpeechRecognizer rec; private boolean listening; private TextToSpeech tts; private boolean ttsReady; private final Handler main = new Handler(Looper.getMainLooper());
+    private int bar = Color.rgb(241, 238, 245); private WebView web; private SpeechRecognizer rec; private boolean listening; private TextToSpeech tts; private boolean ttsReady; private final Handler main = new Handler(Looper.getMainLooper());
     @Override protected void onCreate(Bundle b) {
-        super.onCreate(b); web = new WebView(this); web.setBackgroundColor(Color.rgb(237, 240, 242)); setContentView(web);
-        web.setOnApplyWindowInsetsListener((v, in) -> { if (Build.VERSION.SDK_INT >= 30) { android.graphics.Insets i = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime()); v.setPadding(0, 0, 0, 0); ((ViewGroup.MarginLayoutParams) v.getLayoutParams()).setMargins(0, i.top, 0, i.bottom); v.requestLayout(); getWindow().getDecorView().setBackgroundColor(Color.rgb(237, 240, 242)); return WindowInsets.CONSUMED; } return in; });
+        super.onCreate(b); web = new WebView(this); web.setBackgroundColor(Color.rgb(241, 238, 245)); setContentView(web);
+        web.setOnApplyWindowInsetsListener((v, in) -> { if (Build.VERSION.SDK_INT >= 30) { android.graphics.Insets i = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime()); v.setPadding(0, 0, 0, 0); ((ViewGroup.MarginLayoutParams) v.getLayoutParams()).setMargins(0, i.top, 0, i.bottom); v.requestLayout(); getWindow().getDecorView().setBackgroundColor(bar); return WindowInsets.CONSUMED; } return in; });
         WebSettings s = web.getSettings(); s.setJavaScriptEnabled(true); s.setDomStorageEnabled(true); s.setAllowFileAccess(false); s.setTextZoom(100); s.setCacheMode(WebSettings.LOAD_DEFAULT);
         web.addJavascriptInterface(new Bridge(), "Native");
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { if (r.getUrl().toString().startsWith(BuildConfig.BASE + "/")) return false; try { startActivity(new Intent(Intent.ACTION_VIEW, r.getUrl())); } catch (ActivityNotFoundException ignored) { } return true; }
-            @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) { if (r.isForMainFrame()) v.loadDataWithBaseURL(null, "<meta name=viewport content='width=device-width'><body style='font:18px sans-serif;padding:40px 24px;background:#edf0f2;color:#2b1a35'><h2>You're offline</h2><p>Connect to the internet and try again.</p><p><a style='display:inline-block;padding:14px 22px;background:#2b1a35;color:#fff;border-radius:14px;text-decoration:none' href='" + BuildConfig.BASE + "/'>Try again</a></p>", "text/html", "utf-8", null); }
+            @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) { if (r.isForMainFrame()) v.loadDataWithBaseURL(null, "<meta name=viewport content='width=device-width'><body style='font:18px sans-serif;padding:40px 24px;background:#f1eef5;color:#2b1a35'><h2>You're offline</h2><p>Connect to the internet and try again.</p><p><a style='display:inline-block;padding:14px 22px;background:#2b1a35;color:#fff;border-radius:14px;text-decoration:none' href='" + BuildConfig.BASE + "/'>Try again</a></p>", "text/html", "utf-8", null); }
         });
         setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
         tts = new TextToSpeech(this, st -> { ttsReady = st == TextToSpeech.SUCCESS; if (ttsReady) { tts.setLanguage(new Locale("hi", "IN")); tts.setSpeechRate(1.0f); } });
@@ -47,7 +47,9 @@ public class MainActivity extends Activity {
         /** Asked only after the first meals are set, once the person knows what the reminder is for. */
         @JavascriptInterface public void askNotify() { main.post(() -> { if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2); }); }
         @JavascriptInterface public void setTimes(String e, String n) { if (e.matches("\\d\\d:\\d\\d") && n.matches("\\d\\d:\\d\\d")) { Net.prefs(MainActivity.this).edit().putString("evening", e).putString("night", n).apply(); Reminders.schedule(MainActivity.this); } }
-        @JavascriptInterface public void share(String t) { main.post(() -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, t), "Invite your family"))); }
+        /** The strip behind the phone's clock follows the colour of the screen. */
+        @JavascriptInterface public void bar(String c) { if (c.matches("#[0-9a-f]{6}")) main.post(() -> { bar = Color.parseColor(c); getWindow().getDecorView().setBackgroundColor(bar); if (Build.VERSION.SDK_INT < 35) { getWindow().setStatusBarColor(bar); getWindow().setNavigationBarColor(bar); } }); }
+        @JavascriptInterface public void share(String t) { main.post(() -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, t), "Send with"))); }
     }
     @Override public void onRequestPermissionsResult(int code, String[] p, int[] r) { if (code != 1) return; if (r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) listen(); else { listening = false; send("denied", ""); } }
     @Override public void onBackPressed() { web.evaluateJavascript("!!(window.onBack&&onBack())", v -> { if (!"true".equals(v)) moveTaskToBack(true); }); }

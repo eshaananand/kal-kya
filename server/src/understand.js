@@ -87,7 +87,9 @@ const WHENWORDS = 'breakfast|nashta|naashta|nashte|naashte|subah|lunch|dopahar|d
 const WHEN = new RegExp(`(?<![\\p{L}\\p{M}])(?:(?:${WHENWORDS})(?![\\p{L}\\p{M}])(?: (?:ko|mein|me|main|ke liye|को|में|के लिए)(?![\\p{L}\\p{M}]))?\\s*)+`, 'gu');
 // Words we have no idea about, after leaving out everyday ones.
 const SMALL = new Set('ko ka ki ke hi bhi to toh na do mein me mujhe hum main ek two teen char paanch din log time kaam mera tera koi kisi sabhi se ne tha the thi is us in un ya we the and is are as it my i you he she कोई को का की के ही भी तो में मुझे हम एक दो से ने था थे थी मेरे पास घर सब बस सब्जी सब्ज़ी सबको बहुत थोड़ा थोड़ी थोड़े वो यह ये sabzi ghar bas naan curry kari gravy sabji subzi dish करी'.split(' '));
-const odd = (t) => t.split(' ').filter((w) => /^\p{L}[\p{L}\p{M}]{2,}$/u.test(w) && !COMMON.has(w) && !EVERYDAY.has(w) && !FILLER.has(w) && !SMALL.has(w));
+// Words about people, not food: never asked as "What is ...?"
+const PEOPLE = new Set('for me my mine us our we you your him her his he she they them their husband wife son daughter kid kids child children baby mother father mom dad mummy papa mama sasu sasur saas dadi dada nani nana bhai behen didi bhaiya bhabhi pati patni beta beti bacha bache bachche bachcho baccho everyone someone sabke sabko sab mere mera meri hamare unke unko uske usko iske liye guests guest family one two and also with without only just maybe really very some more less want wants need would like likes love loves eat eats eating make cook please dinner lunch breakfast'.split(' '));
+const odd = (t) => t.split(' ').filter((w) => /^\p{L}[\p{L}\p{M}]{2,}$/u.test(w) && !COMMON.has(w) && !EVERYDAY.has(w) && !FILLER.has(w) && !SMALL.has(w) && !PEOPLE.has(w));
 const RUDE = /ma+d+a?r|b(?:e|a)h?e?n ?ch|chut|bhos|gand|lund|harami|kutt|kamin|randi|saal[ae]|fuck|shit|bitch|bastard|मादर|चूत|गांड|हरामी|कुत्त/i;
 const VERBHAVE = /(?<!\p{L})(?:hai|hain|है|हैं)(?!\p{L})/u;
 const LATER = /ke liye (?:rakh|bach)|bacha ke rakh|के लिए (?:रख|बच)/;
