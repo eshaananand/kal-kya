@@ -6,7 +6,7 @@ if (ksFile.exists()) ksFile.withInputStream { ks.load(it) }
 android {
     namespace 'app.kalkya'
     compileSdk 35
-    defaultConfig { applicationId 'app.kalkya'; minSdk 26; targetSdk 35; versionCode 2; versionName '1.1' }
+    defaultConfig { applicationId 'app.kalkya'; minSdk 26; targetSdk 35; versionCode 3; versionName '1.2' }
     buildFeatures { buildConfig true }
     signingConfigs { release { if (ksFile.exists()) { storeFile rootProject.file(ks['storeFile']); storePassword ks['storePassword']; keyAlias ks['keyAlias']; keyPassword ks['keyPassword'] } } }
     buildTypes {

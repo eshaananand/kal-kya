@@ -47,8 +47,8 @@ phodnicha-poli|Phodni poli|breakfast|B|M,N,G|wheat|10|o,lt
 omelette|Masala omelette with toast|breakfast|B|*|egg,bread|12|o
 anda-bhurji-b|Egg bhurji with pav|breakfast|B|*|egg,bread,tomato|15|O
 toor-dal|Dal tadka|dal|LD|N,P,M|toor|25|g,o
-moong-dal|Moong dal|dal|LD|N,P,G,B|moong|20|g,o
-masoor-dal|Masoor dal|dal|LD|N,B|masoor|20|g,o
+moong-dal|Moong dal|dal|LD|N,P,G,B,M|moong|20|g,o
+masoor-dal|Masoor dal|dal|LD|N,B,M|masoor|20|g,o
 chana-dal|Chana dal|dal|LD|N,P,B|chana-dal|35|g,o,soak=Soak chana dal for an hour
 panchmel|Panchmel dal|dal|LD|N,G|toor,moong,chana-dal|35|g,o
 dal-palak|Dal palak|dal|LD|N,P|toor,spinach|25|g,o
@@ -110,6 +110,19 @@ mushroom-matar|Mushroom matar|sabzi|LD|N,P|mushroom,peas,tomato|25|g,O
 methi-malai|Methi matar malai|sabzi|LD|P,N|methi,peas,cream|30|g,h,o
 sarson-saag|Sarson da saag|sabzi|LD|P|mustard-greens,spinach|50|g,h,o
 soya-chunks|Soya chunks curry|sabzi|LD|N,P,B|soy,tomato|25|g,O
+mooli-sabzi|Mooli ki sabzi|sabzi|LD|N,P|radish|20|
+flower-batata|Flower batata bhaji|sabzi|LD|M,G|cauliflower,potato,mustard|25|o,t
+palak-bhaji|Palak bhaji|sabzi|LD|M,G|spinach,mustard|20|o
+methi-bhaji|Methi bhaji|sabzi|LD|M,G|methi,mustard|20|o,t
+dudhi-bhaji|Dudhi bhopla bhaji|sabzi|LD|M|bottlegourd,mustard|20|o
+bhopla-bhaji|Bhopla bhaji|sabzi|LD|M|pumpkin,mustard|20|
+mullangi-sambar|Mullangi sambar|sambar|LD|S|toor,radish,mustard|35|g,o
+pumpkin-kootu|Pumpkin kootu|sabzi|LD|S|pumpkin,moong,coconut,mustard|25|g
+capsicum-poriyal|Capsicum poriyal|sabzi|LD|S|capsicum,coconut,mustard|15|t
+cauliflower-poriyal|Cauliflower poriyal|sabzi|LD|S|cauliflower,mustard|20|o,t
+phulkopir-dalna|Phulkopir dalna|sabzi|LD|B|cauliflower,potato,peas,tomato|30|g
+bandhakopi|Bandhakopir torkari|sabzi|LD|B|cabbage,potato,peas|25|
+palong-shaak|Palong shaak|sabzi|LD|B|spinach,mustard|20|
 undhiyu|Undhiyu|sabzi|LD|G|potato,brinjal,beans,peanut,coconut,besan,wheat,sesame,methi|60|h,t
 sev-tameta|Sev tameta|sabzi|LD|G|tomato,besan,mustard|15|g,o
 ringan-ravaiya|Ringan ravaiya|sabzi|LD|G|brinjal,peanut|35|o
