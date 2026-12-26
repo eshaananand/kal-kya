@@ -47,3 +47,32 @@ test('"Something light with palak" uses the palak, and choosing dinner leaves lu
   const s = await call('POST', '/apply', { cards: r.cards, option: r.options[0] }); assert.deepEqual(ids(s, 'lunch'), before); assert.ok(!/^Noted/.test(s.message));
 });
 test('Kaddu, mooli and sundal are not served beside chicken or egg', () => { for (const a of ['butter-chicken', 'egg-curry', 'pepper-chicken']) for (const b of ['kaddu', 'mooli-sabzi', 'sundal']) if (BY_ID[a]) assert.ok(clash(BY_ID[a], BY_ID[b], false)); assert.ok(clash(BY_ID['egg-bhurji'], BY_ID.sambar, false)); });
+test('After two weeks the ideas fit the home, and looking ahead does not freeze old ones', async () => {
+  let right = [0, 0], n = [0, 0]; const no = ['potato', 'spinach'], bad = (i) => BY_ID[i.dishId].ing.some((g) => no.includes(g));
+  for (const regions of [['N'], ['G'], ['S'], ['M']]) { const h = createApi({ store: fileStore(fs.mkdtempSync(path.join(os.tmpdir(), 'kk'))), testClock: true }); let token = '', day = '2026-12-01';
+    const call = async (m, u, b) => { const [code, r] = await h({ method: m, url: '/api' + u, headers: { authorization: 'Bearer ' + token, 'x-now': day + 'T13:00:00Z' } }, b || {}, 'ip' + Math.random()); assert.equal(code, 200, JSON.stringify(r).slice(0, 200)); return r; };
+    token = (await call('POST', '/circle', { name: 'A', prefs: { regions, diet: 'veg' } })).token;
+    for (let i = 0; i < 16; i++) { day = E.addDays('2026-12-01', i); const D = E.addDays(day, 1); let s = await call('GET', '/state?date=' + D); if (i % 3 === 0) for (let k = 2; k < 7; k++) await call('GET', '/state?date=' + E.addDays(day, k));
+      for (const m of ['lunch', 'dinner']) { const w = i < 4 ? 0 : i > 11 ? 1 : -1, x = s.plan.meals[m].items.filter(bad); if (w >= 0) { n[w]++; if (!x.length) right[w]++; }
+        for (const i1 of x) { const { list } = await call('GET', `/alternatives?date=${D}&meal=${m}&slot=${i1.slot}&dishId=${i1.dishId}`), to = list.find((y) => !bad(y)); if (to) s = await call('POST', '/meal', { date: D, meal: m, action: 'swap', slot: i1.slot, dishId: i1.dishId, to: to.dishId }); } } // the plate must not change under the finger
+      await call('POST', '/acceptAll', { date: D }); } }
+  assert.ok(right[1] / n[1] >= 0.9, `after two weeks ${right[1]} of ${n[1]}`); assert.ok(right[1] / n[1] > right[0] / n[0], `${right} of ${n}`);
+});
+test('Living with it: palak once, buying list, wishes, non-veg days, corrections', async () => {
+  const h = createApi({ store: fileStore(fs.mkdtempSync(path.join(os.tmpdir(), 'kk'))), testClock: true }); let token = '', at = '2026-12-01T13:30:00Z';
+  const call = async (m, u, b) => { const [code, r] = await h({ method: m, url: '/api' + u, headers: { authorization: 'Bearer ' + token, 'x-now': at } }, b || {}, 'ip' + Math.random()); assert.equal(code, 200, JSON.stringify(r).slice(0, 200)); return r; }, day = (n) => E.addDays('2026-12-01', n - 1), go = (n, t = '13:30') => { at = `${day(n)}T${t}:00Z`; }, has = (s, g) => ids(s).some((i) => BY_ID[i].ing.includes(g));
+  token = (await call('POST', '/circle', { name: 'R', prefs: { regions: ['N'], diet: 'nonveg', meats: ['chicken', 'egg', 'fish'], nonvegFreq: 'few' } })).token;
+  let r = await call('POST', '/talk', { text: 'palak kharab hone wali hai', asked: 'home', date: day(2) }), s = await call('POST', '/apply', { cards: r.cards, date: day(2) }), n = has(s, 'spinach') ? 1 : 0; for (const d of [3, 4, 5]) if ((await call('GET', '/state?date=' + day(d))).plan.meals.lunch.items.concat((await call('GET', '/state?date=' + day(d))).plan.meals.dinner.items).some((i) => /palak/i.test(i.why || ''))) n++; assert.equal(n, 1, 'one bunch, one meal');
+  await call('POST', '/acceptAll', { date: day(2) }); go(3); s = await call('GET', '/state?date=' + day(4)); assert.ok(!s.kitchen.some((k) => k.name === 'Palak'), 'cooked, so no longer listed');
+  r = await call('POST', '/talk', { text: 'chicken hai', asked: 'home', date: day(4) }); await call('POST', '/apply', { cards: r.cards, date: day(4) });
+  go(10); await call('POST', '/apply', { date: day(11), cards: [{ kind: 'suggest', dishId: 'chicken-curry', meal: 'dinner', date: day(11) }] }); s = await call('GET', '/state?date=' + day(11)); assert.ok(s.plan.tasks.some((t) => t.key === 'get:chicken'), 'week-old chicken has to be bought again');
+  r = await call('POST', '/talk', { text: 'paneer', want: true, meal: 'dinner', date: day(12) }); assert.equal(r.cards.length, 0, 'a wish is not stock'); assert.ok(r.options.every((o) => o.dishIds.some((d) => BY_ID[d.dishId].ing.includes('paneer'))), JSON.stringify(r.options.map((o) => o.names)));
+  r = await call('POST', '/talk', { text: 'egg', want: true, meal: 'lunch', date: day(12) }); assert.ok(r.options.length && r.options.every((o) => o.dishIds.some((d) => BY_ID[d.dishId].ing.includes('egg'))), JSON.stringify(r.options.map((o) => o.names)));
+  go(11, '02:30'); s = await call('GET', '/state?date=auto'); assert.equal(s.plan.date, day(11), 'morning opens on today'); assert.ok(!s.madeAsk, 'dinner is not over at 8 AM'); go(11); assert.equal((await call('GET', '/state?date=auto')).plan.date, day(12));
+  s = await call('GET', '/state?date=' + day(12)); const x = s.plan.meals.dinner.items.find((i) => ['sabzi', 'dal', 'nonveg'].includes(i.slot)), { list } = await call('GET', `/alternatives?date=${day(12)}&meal=dinner&slot=${x.slot}&dishId=${x.dishId}`); await call('POST', '/meal', { date: day(12), meal: 'dinner', action: 'swap', slot: x.slot, dishId: x.dishId, to: list[0].dishId });
+  let l = await call('GET', '/learned'); assert.ok(l.fav.dinner.some((d) => d.id === list[0].dishId)); assert.ok(l.less.some((d) => d.id === x.dishId)); await call('POST', '/forget', { id: x.dishId }); l = await call('GET', '/learned'); assert.ok(!l.less.some((d) => d.id === x.dishId));
+});
+test('Non-veg comes as often as the home said, whatever breakfast is', () => {
+  for (const [f, lo, hi] of [['few', 5, 7], ['most', 11, 13]]) for (const r of ['N', 'S', 'M', 'B']) { const c = { id: r + f, prefs: { diet: 'nonveg', regions: [r], meats: ['chicken', 'egg', 'fish'], nonvegFreq: f }, plans: {}, activeDays: [], kitchen: [], never: [], taste: {} }; let n = 0;
+    for (let i = 1; i < 15; i++) { c.activeDays.push(E.addDays('2026-12-01', i - 1)); const p = E.ensurePlan(c, E.addDays('2026-12-01', i)); if (['lunch', 'dinner'].some((m) => p.meals[m].items.some((x) => ['nonveg', 'nonvegone'].includes(BY_ID[x.dishId].slot)))) n++; } assert.ok(n >= lo && n <= hi, `${r} ${f}: ${n}`); }
+});

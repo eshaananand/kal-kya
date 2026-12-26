@@ -109,3 +109,5 @@ summary{list-style:none;display:flex;justify-content:space-between;align-items:c
 .news{margin:6px 0 0;padding-left:20px;color:var(--soft)}.news li{margin-top:5px}
 ::placeholder{color:var(--soft);opacity:1}.tick span{font-size:15px;font-weight:500;color:var(--ink)}:root[data-theme=dark] #toast{background:var(--well);color:var(--ink);box-shadow:0 0 0 1.5px var(--off)}
 .pick.up b small{margin-top:5px}
+.lrn{border-top:1px solid var(--line);padding:12px 0}.lrn small{color:var(--soft);font-size:14px}.lrn p{margin-top:2px}.lrn .chips{margin-top:8px}.x1{font-style:normal;color:var(--soft);margin-left:8px;font-size:18px;line-height:1}
+.card h2+.small+.lrn{margin-top:12px}#lrn{scroll-margin-top:12px}
