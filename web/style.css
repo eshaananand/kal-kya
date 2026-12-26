@@ -96,3 +96,4 @@ summary{list-style:none;display:flex;justify-content:space-between;align-items:c
 .nb{white-space:nowrap}
 @media(max-width:374px){.tiles{grid-template-columns:repeat(3,1fr)}}
 .days{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 64px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 64px),transparent);padding-right:64px}
+@media(max-height:700px){.sheet.pop .buddy{width:72px!important}.sheet.pop{padding-top:14px;padding-bottom:14px}}
