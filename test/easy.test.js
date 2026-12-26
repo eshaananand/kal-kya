@@ -44,3 +44,14 @@ test('a home with two kinds of food keeps each plate to one kind, and the main o
     assert.ok(roti > rice && rice >= 3, `${roti} roti, ${rice} rice`);
   }
 });
+test('A typed line about what the home eats is understood', () => {
+  const src = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8'), readDiet = new Function(src.slice(src.indexOf('/* readDiet'), src.indexOf('/* end readDiet')) + ';return readDiet')();
+  const ok = (line, want) => { const r = readDiet(line); assert.ok(r, line); for (const k in want) assert.deepEqual(Array.isArray(r[k]) ? [...r[k]].sort() : r[k], want[k], `${line}: ${k}`); };
+  ok('chicken only on Sunday', { diet: 'both', meats: ['chicken'], freq: 'some', vegDays: [1, 2, 3, 4, 5, 6] });
+  ok('Jain', { diet: 'veg', jain: true }); ok('pure veg', { diet: 'veg', jain: false }); ok('veg and eggs', { diet: 'egg' }); ok('only egg', { diet: 'egg' });
+  ok('mostly veg, little bit of non veg', { diet: 'both', freq: 'some' }); ok('mainly veg but fish sometimes', { diet: 'both', meats: ['fish'], freq: 'some', only: false });
+  ok('non-veg but not on tuesday and thursday', { diet: 'both', vegDays: [2, 4] }); ok('chicken and fish daily except Tuesday', { diet: 'both', meats: ['chicken', 'fish'], freq: 'most', vegDays: [2] });
+  ok('husband eats chicken and I am veg', { diet: 'both', only: true, meats: ['chicken'] }); ok('no non veg', { diet: 'veg' }); ok('no onion garlic, veg', { diet: 'veg', avoid: ['onion'] });
+  ok('chicken but no mutton', { diet: 'both', meats: ['chicken'] }); ok('chicken on weekends', { diet: 'both', freq: 'few', vegDays: [1, 2, 3, 4, 5] }); ok('चिकन सिर्फ रविवार', { diet: 'both', meats: ['chicken'], freq: 'some' }); ok('veg on Monday, non veg other days', { diet: 'both', vegDays: [1] }); ok('vegan', { diet: 'veg', avoid: ['dairy'] });
+  assert.equal(readDiet('hello there'), null); assert.equal(readDiet('sat with my son'), null);
+});

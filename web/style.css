@@ -97,3 +97,5 @@ summary{list-style:none;display:flex;justify-content:space-between;align-items:c
 @media(max-width:374px){.tiles{grid-template-columns:repeat(3,1fr)}}
 .days{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 64px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 64px),transparent);padding-right:64px}
 @media(max-height:700px){.sheet.pop .buddy{width:72px!important}.sheet.pop{padding-top:14px;padding-bottom:14px}}
+.picks.slim{gap:9px;margin-top:18px}.picks.slim .pick{min-height:66px;padding:10px 16px;border-radius:18px}.picks.slim .pick b{font-size:18px}.mark.little{width:19px;height:19px;border-width:2px;border-radius:4px}.mark.n.little:after{border-width:4px;border-top:0;border-bottom-width:7px}
+.pick.up{min-height:112px}
